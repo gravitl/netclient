@@ -73,6 +73,8 @@ func (i InitType) String() string {
 var (
 	netclientCfgMutex sync.RWMutex
 	netclient         Config // netclient contains the netclient config
+	rootPathMu        sync.RWMutex
+	rootPathOverride  string // SetRootPath overrides OS default config dirs (mobile sandbox)
 	// Version - default version string
 	Version = "dev"
 	// FwClose - firewall manager shutdown func
@@ -384,8 +386,27 @@ func WriteNetclientConfig() error {
 	)
 }
 
+// SetRootPath overrides the OS default config directory (e.g. mobile app sandbox).
+// Pass empty to clear the override. The path is normalized with a trailing separator.
+func SetRootPath(dir string) {
+	rootPathMu.Lock()
+	defer rootPathMu.Unlock()
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		rootPathOverride = ""
+		return
+	}
+	rootPathOverride = ensureTrailingSep(dir)
+}
+
 // GetNetclientPath - returns path to netclient config directory
 func GetNetclientPath() string {
+	rootPathMu.RLock()
+	override := rootPathOverride
+	rootPathMu.RUnlock()
+	if override != "" {
+		return override
+	}
 	if runtime.GOOS == "windows" {
 		return WindowsInstallDir
 	} else if runtime.GOOS == "darwin" {
@@ -393,6 +414,16 @@ func GetNetclientPath() string {
 	} else {
 		return LinuxAppDataPath
 	}
+}
+
+func ensureTrailingSep(dir string) string {
+	if strings.HasSuffix(dir, `/`) || strings.HasSuffix(dir, `\`) {
+		return dir
+	}
+	if runtime.GOOS == "windows" {
+		return dir + `\`
+	}
+	return dir + `/`
 }
 
 // GetNetclientInstallDir returns the directory that holds the Windows binary

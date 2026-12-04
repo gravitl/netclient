@@ -3,6 +3,7 @@ package functions
 import (
 	"github.com/gravitl/netclient/config"
 	"github.com/gravitl/netclient/ncutils"
+	"github.com/gravitl/netclient/nmclient"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/schema"
 )
@@ -25,12 +26,9 @@ func prepareRegistrationHost() (schema.Host, error) {
 	} else {
 		host.DefaultInterface = defaultInterface
 	}
-	shouldUpdateHost, err := doubleCheck(host)
-	if err != nil {
+	if err := nmclient.EnsureHostIdentity(); err != nil {
 		return schema.Host{}, err
 	}
-	if shouldUpdateHost {
-		host = config.Netclient()
-	}
+	host = config.Netclient()
 	return host.Host, nil
 }

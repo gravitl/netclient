@@ -15,10 +15,7 @@ import (
 	"github.com/golang-jwt/jwt/v4"
 	"github.com/google/uuid"
 	"github.com/gravitl/netclient/config"
-	"github.com/gravitl/netclient/daemon"
 	"github.com/gravitl/netclient/ncutils"
-	"github.com/gravitl/netclient/wireguard"
-	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/models"
 	"github.com/gravitl/netmaker/scope"
 )
@@ -43,6 +40,11 @@ var (
 	// before reading UserTokenProvider, or peer_info/ping auth fails with
 	// ErrUserSessionRequired despite an active Desktop login on disk.
 	EnsureUserSessionLoaded func()
+
+	// AfterUnauthorizedServerCleanup runs after local config for a server is
+	// cleared on HTTP 401 (e.g. refresh WireGuard peers and restart the daemon).
+	// Wired from functions on host builds; nil on mobile so auth stays portable.
+	AfterUnauthorizedServerCleanup func(serverName string)
 
 	// pendingUserToken covers the login window before uiapi.setSession runs:
 	// RegisterSession pulls while the request JWT is not yet in session state.
@@ -267,9 +269,6 @@ func cleanUpByServer(server *config.Server) error {
 		return err
 	}
 	config.RemoveServerHostPeerCfg()
-	if err := wireguard.SetPeers(true); err != nil {
-		logger.Log(0, "interface not up, failed to remove peers for %s \n", server.Name)
-	}
 	config.DeleteServerHostPeerCfg()
 	if err := config.WriteNetclientConfig(); err != nil {
 		return err
@@ -284,6 +283,8 @@ func cleanUpByServer(server *config.Server) error {
 			return err
 		}
 	}
-	_ = daemon.Restart()
+	if AfterUnauthorizedServerCleanup != nil {
+		AfterUnauthorizedServerCleanup(server.Name)
+	}
 	return nil
 }
