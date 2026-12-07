@@ -494,8 +494,8 @@ func startGoRoutines(wg *sync.WaitGroup) context.CancelFunc {
 		wg.Add(1)
 		go wireguard.StartEgressHAFailOverThread(ctx, wg)
 	}
-	wg.Add(1)
-	go mqFallback(ctx, wg)
+	// Shared portable fallback pull (docs/agent-parity.md). Replaces mqFallback.
+	startPortableAgent(ctx)
 	StartEgressDomainMonitor(ctx, wg)
 
 	if len(pullresp.EgressWithDomains) > 0 {

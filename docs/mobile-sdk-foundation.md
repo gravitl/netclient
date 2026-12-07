@@ -58,9 +58,13 @@ functions (CLI/daemon) calls nmclient for pull/enroll, then daemon / WireGuard a
 | Exit list / select / nearest | `ListExitNodes` / `SelectExitNode` / `SelectNearestExitNode` |
 | Desired exit persistence | `config.SetDesiredExitNode` (same) |
 | Desired-network restore on login | `RestoreDesiredConnections` (from `SetSession`) |
-| MQTT live peer push | `mqctrl` → `nmclient.ApplyPeerUpdateConfig` → `OnTunnelConfigUpdated` |
+| MQTT live peer push | shared `agent.Runtime` → `mqctrl` → `OnTunnelConfigUpdated` |
+| MQTT fallback HTTP pull | shared `agent.Runtime` (`EnableFallbackPull`) |
+| Check-in / metrics | shared `agent.Runtime` (desktop still uses `functions.Checkin` for STUN) |
 | Overlay latency ranking | `device.AttachOverlayLatencies` |
-| IGW unhealthy failover | overlay health loop + `device.ExitFailover` |
+| IGW unhealthy failover | `agent.Runtime` + `device.ExitFailover` |
+
+Full frozen checklist: [`docs/agent-parity.md`](agent-parity.md).
 
 ## VPN contract
 
@@ -79,9 +83,9 @@ functions (CLI/daemon) calls nmclient for pull/enroll, then daemon / WireGuard a
 
 ## Import boundary
 
-`mobile` may import: `device`, `nmclient`, `mqctrl`, `config`, `auth`, `ncutils`, `cache` (if needed).
+`mobile` may import: `agent`, `device`, `nmclient`, `mqctrl`, `config`, `auth`, `ncutils`, `cache` (if needed).
 
-`mobile` must **not** import: `functions`, `daemon`, `desktop`, `uiapi`, `firewall`, `flow`, `sshserver`, `wireguard`.
+`mobile` must **not** import: `functions`, `daemon`, `desktop`, `uiapi`, `firewall`, `flow`, `sshserver`, `wireguard`, `networking`.
 
 ## Build
 

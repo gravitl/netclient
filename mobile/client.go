@@ -5,9 +5,8 @@ import (
 	"os"
 	"sync"
 
+	"github.com/gravitl/netclient/agent"
 	"github.com/gravitl/netclient/config"
-	"github.com/gravitl/netclient/device"
-	"github.com/gravitl/netclient/mqctrl"
 	"github.com/gravitl/netclient/nmclient"
 )
 
@@ -18,10 +17,9 @@ type Client struct {
 	configDir   string
 	listener    TunnelListener
 	stopRefresh chan struct{}
-	stopHealth  chan struct{}
+	stopHealth  chan struct{} // legacy; agent owns health now
 	sess        *sessionState
-	mq          *mqctrl.Controller
-	failover    *device.ExitFailover
+	agent       *agent.Runtime
 }
 
 // NewClient creates an uninitialized mobile client.

@@ -123,7 +123,7 @@ Publish the iOS framework into the sibling app repo:
 ```
 
 ```bash
-go test ./mobile/... ./nmclient/... ./device/... ./mqctrl/...
+go test ./mobile/... ./agent/... ./nmclient/... ./device/... ./mqctrl/...
 ```
 
 ### iOS app integration (`netmaker-ios`)
@@ -160,13 +160,16 @@ See `netmaker-ios/README.md` for project layout and ownership split (VPN backend
 
 ### P2 — polish / shared daemon work
 
+- [x] Shared `agent.Runtime` for MQTT / fallback / check-in / metrics / IGW (see `docs/agent-parity.md`)
 - [ ] Keep this README and `docs/mobile-sdk-foundation.md` in sync with API surface
-- [ ] Deduplicate daemon `HostPeerUpdate` vs `mqFallbackPull` onto shared `nmclient` apply + host hooks (separate PR; not mobile-blocking)
+- [ ] Move daemon STUN / endpoint detection / peer-watch onto `agent` hooks
 - [ ] If host packages are ever imported from mobile: retag `linux && !android` / `darwin && !ios` + stubs
 - [ ] End-to-end smoke: enroll → connect → mesh ping → exit select → failover
 
 ## Import boundary
 
-**Allowed:** `device`, `nmclient`, `mqctrl`, `config`, `auth`, `ncutils`, `cache` (as needed), `metrics` (via `device`).
+**Allowed:** `agent`, `device`, `nmclient`, `mqctrl`, `config`, `auth`, `ncutils`, `cache` (as needed), `metrics` (via `agent`/`device`).
 
-**Forbidden:** `functions`, `daemon`, `desktop`, `uiapi`, `firewall`, `flow`, `sshserver`, `wireguard`.
+**Forbidden:** `functions`, `daemon`, `desktop`, `uiapi`, `firewall`, `flow`, `sshserver`, `wireguard`, `networking` (pulls wireguard).
+
+Live control-plane loops (MQTT, fallback pull, check-in, metrics, IGW health) run via shared [`agent.Runtime`](../agent/) — see [`docs/agent-parity.md`](../docs/agent-parity.md).
