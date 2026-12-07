@@ -33,6 +33,12 @@ var EgressResetCh = make(chan struct{}, 2)
 var HaEgressCheckInterval = time.Second * 2
 var haEgressPeerCache = make(map[string][]net.IPNet)
 
+// haActivePeerByRange maps an egress CIDR (server Network key) to the peer
+// public key currently owning that range after HA failover. Used so SetPeers
+// cannot re-pin the CIDR onto an unhealthy peer, and so OS via-GW routes
+// (Windows multi-net) follow the healthy nexthop.
+var haActivePeerByRange = make(map[string]string)
+
 var egressDomainCache = []models.EgressDomain{}
 var egressDomainAnswers = make(map[string][]string)
 var egressDomainCacheMutex = &sync.Mutex{}
@@ -86,11 +92,39 @@ func resetHAEgressCache() {
 	egressRoutesCacheMutex.Lock()
 	egressRoutes = []models.EgressNetworkRoutes{}
 	haEgressPeerCache = make(map[string][]net.IPNet)
+	haActivePeerByRange = make(map[string]string)
 	egressRoutesCacheMutex.Unlock()
 
 	egressDomainCacheMutex.Lock()
 	egressDomainCache = []models.EgressDomain{}
 	egressDomainCacheMutex.Unlock()
+}
+
+// getHAActivePeerByRange returns a copy of the active HA peer map.
+func getHAActivePeerByRange() map[string]string {
+	egressRoutesCacheMutex.Lock()
+	defer egressRoutesCacheMutex.Unlock()
+	if len(haActivePeerByRange) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(haActivePeerByRange))
+	for k, v := range haActivePeerByRange {
+		out[k] = v
+	}
+	return out
+}
+
+// setHAActivePeer records the healthy peer for an egress range and returns
+// whether the active peer changed.
+func setHAActivePeer(egressRange, peerKey string) (changed bool) {
+	egressRoutesCacheMutex.Lock()
+	defer egressRoutesCacheMutex.Unlock()
+	prev, ok := haActivePeerByRange[egressRange]
+	if ok && prev == peerKey {
+		return false
+	}
+	haActivePeerByRange[egressRange] = peerKey
+	return true
 }
 
 func sortRouteMetricByAscending(items []egressPeer, metricsPort int) []egressPeer {
@@ -325,10 +359,14 @@ func StartEgressHAFailOverThread(ctx context.Context, waitg *sync.WaitGroup) {
 								if err == nil {
 									peer.AllowedIPs = append(peer.AllowedIPs, *ipnet)
 									peer.AllowedIPs = logic.UniqueIPNetList(peer.AllowedIPs)
+									// ReplaceAllowedIPs must be true: false only
+									// appends and cannot move ownership reliably
+									// when the server already published the CIDR
+									// on multiple HA peers (common on Windows).
 									UpdatePeer(&wgtypes.PeerConfig{
 										PublicKey:         peer.PublicKey,
 										AllowedIPs:        peer.AllowedIPs,
-										ReplaceAllowedIPs: false,
+										ReplaceAllowedIPs: true,
 										UpdateOnly:        true,
 									})
 									egressRoutesCacheMutex.Lock()
@@ -341,6 +379,10 @@ func StartEgressHAFailOverThread(ctx context.Context, waitg *sync.WaitGroup) {
 							break
 						}
 					}
+					if haActiveRoutingPeer == "" {
+						return
+					}
+					activeChanged := setHAActivePeer(egressRange, haActiveRoutingPeer)
 					// remove other peers in ha cache
 					for _, egressRouteI := range egressRoutingInfo {
 						// Check context before cleanup operations
@@ -353,10 +395,12 @@ func StartEgressHAFailOverThread(ctx context.Context, waitg *sync.WaitGroup) {
 						if egressRouteI.PeerKey != haActiveRoutingPeer {
 							peer, err := GetPeer(ncutils.GetInterfaceName(), egressRouteI.PeerKey)
 							if err == nil {
+								// Replace=true is required to actually drop the
+								// CIDR; ReplaceAllowedIPs:false is additive-only.
 								UpdatePeer(&wgtypes.PeerConfig{
 									PublicKey:         peer.PublicKey,
 									AllowedIPs:        removeIP(peer.AllowedIPs, *ipnet),
-									ReplaceAllowedIPs: false,
+									ReplaceAllowedIPs: true,
 									UpdateOnly:        true,
 								})
 							}
@@ -364,6 +408,12 @@ func StartEgressHAFailOverThread(ctx context.Context, waitg *sync.WaitGroup) {
 							delete(haEgressPeerCache, egressRouteI.PeerKey)
 							egressRoutesCacheMutex.Unlock()
 						}
+					}
+					// Windows multi-net installs via-GW OS routes pinned to a
+					// specific EgressGwAddr. Rewrite them onto the healthy peer
+					// when HA ownership changes (Linux single-net on-link is a no-op).
+					if activeChanged {
+						reapplyHAEgressOSRoutes()
 					}
 				}(egressRange, egressRoutingInfo)
 
@@ -396,30 +446,94 @@ func checkIfEgressHAPeer(peer *wgtypes.PeerConfig, haEgressData map[string][]egr
 	egressRoutesCacheMutex.Lock()
 	defer egressRoutesCacheMutex.Unlock()
 
-	egressList, ok := haEgressPeerCache[peer.PublicKey.String()]
-	if !ok {
-		return false
+	peerKey := peer.PublicKey.String()
+	modified := false
+
+	// Enforce HA ownership on peer updates: strip HA CIDRs from non-active
+	// candidates and ensure the active peer keeps them. Otherwise SetPeers
+	// re-applies the server's primary AllowedIPs and undoes failover.
+	for rangeKey, candidates := range haEgressData {
+		active, hasActive := haActivePeerByRange[rangeKey]
+		if !hasActive || active == "" {
+			continue
+		}
+		isCandidate := false
+		cidrStr := rangeKey
+		for _, c := range candidates {
+			if c.PeerKey == peerKey {
+				isCandidate = true
+			}
+			if c.EgressRange != "" {
+				cidrStr = c.EgressRange
+			}
+		}
+		if !isCandidate {
+			continue
+		}
+		_, ipnet, err := net.ParseCIDR(cidrStr)
+		if err != nil {
+			_, ipnet, err = net.ParseCIDR(rangeKey)
+			if err != nil {
+				continue
+			}
+		}
+		if peerKey == active {
+			found := false
+			for _, a := range peer.AllowedIPs {
+				if a.String() == ipnet.String() {
+					found = true
+					break
+				}
+			}
+			if !found {
+				peer.AllowedIPs = append(peer.AllowedIPs, *ipnet)
+				modified = true
+			}
+			continue
+		}
+		before := len(peer.AllowedIPs)
+		peer.AllowedIPs = removeIP(peer.AllowedIPs, *ipnet)
+		if len(peer.AllowedIPs) != before {
+			modified = true
+		}
 	}
-	//fmt.Printf("===> Found HA Egress Peer: %s, Data: %+v\n", peer.PublicKey.String(), data)
-	// check if peer exists
-	exists := false
-	for _, egressPeers := range haEgressData {
-		for _, egressPeerI := range egressPeers {
-			if egressPeerI.PeerKey == peer.PublicKey.String() {
-				exists = true
+
+	egressList, ok := haEgressPeerCache[peerKey]
+	if ok {
+		exists := false
+		for _, egressPeers := range haEgressData {
+			for _, egressPeerI := range egressPeers {
+				if egressPeerI.PeerKey == peerKey {
+					exists = true
+					break
+				}
+			}
+			if exists {
 				break
 			}
 		}
-		if exists {
-			break
+		if !exists {
+			delete(haEgressPeerCache, peerKey)
+		} else {
+			peer.AllowedIPs = append(peer.AllowedIPs, egressList...)
+			modified = true
 		}
 	}
-	if !exists {
-		delete(haEgressPeerCache, peer.PublicKey.String())
-		return false
-	}
-	peer.AllowedIPs = append(peer.AllowedIPs, egressList...)
-	peer.AllowedIPs = logic.UniqueIPNetList(peer.AllowedIPs)
 
-	return true
+	if modified {
+		peer.AllowedIPs = logic.UniqueIPNetList(peer.AllowedIPs)
+	}
+	return modified
+}
+
+// reapplyHAEgressOSRoutes rebuilds OS egress routes so via-GW nexthops follow
+// the active HA peer. Safe to call from the HA goroutine; SetEgressRoutes
+// serializes on wgMutex.
+func reapplyHAEgressOSRoutes() {
+	routes := GetEgressRoutesFromCache()
+	if len(routes) == 0 {
+		return
+	}
+	slog.Info("reapplying egress OS routes after HA failover")
+	SetEgressRoutes(routes)
 }

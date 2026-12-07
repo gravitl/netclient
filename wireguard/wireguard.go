@@ -514,8 +514,13 @@ func SetPeers(replace bool) error {
 		}
 		if !peer.Remove {
 			_ = checkForBetterEndpoint(&peer)
-			// set egress routes on correct peer
-			_ = checkIfEgressHAPeer(&peer, data)
+			// Enforce HA AllowedIP ownership. When checkIfEgressHAPeer strips or
+			// adds CIDRs, ReplaceAllowedIPs must be set so incremental SetPeers
+			// (replace=false) actually applies the change — additive updates
+			// cannot remove a CIDR from an unhealthy HA peer.
+			if checkIfEgressHAPeer(&peer, data) {
+				peer.ReplaceAllowedIPs = true
+			}
 		}
 		peers[i] = peer
 	}

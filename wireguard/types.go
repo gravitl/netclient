@@ -360,10 +360,19 @@ func setEgressRoutesLocked(egressRoutes []models.EgressNetworkRoutes) {
 
 // buildEgressIfaceAddresses maps server egress routes into iface addresses.
 // nodeCount==1 → on-link (Network+Metric only). nodeCount>1 → Src=NodeAddr, Gw=EgressGwAddr.
+//
+// When HA has selected an active peer for a range, only that peer's via-GW
+// route is emitted so Windows (and multi-net Linux) do not keep sending to a
+// dead EgressGwAddr nexthop after failover.
 func buildEgressIfaceAddresses(egressRoutes []models.EgressNetworkRoutes, nodeCount int) []ifaceAddress {
+	activeByRange := getHAActivePeerByRange()
 	addrs := []ifaceAddress{}
 	for _, egressRoute := range egressRoutes {
 		for _, egressRange := range egressRoute.EgressRangesWithMetric {
+			if activePeer, ok := activeByRange[egressRange.Network]; ok && activePeer != "" &&
+				egressRoute.PeerKey != "" && egressRoute.PeerKey != activePeer {
+				continue
+			}
 			egressRangeIPNet := config.ToIPNet(egressRange.Network)
 			if egressRange.Nat && egressRange.Mode == schema.VirtualNAT && egressRange.VirtualNetwork != "" {
 				egressRangeIPNet = config.ToIPNet(egressRange.VirtualNetwork)
