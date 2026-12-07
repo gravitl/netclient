@@ -102,6 +102,10 @@ func peerFromWG(p wgtypes.PeerConfig) *TunnelPeer {
 	if p.PersistentKeepaliveInterval != nil {
 		tp.PersistentKeepalive = int(p.PersistentKeepaliveInterval.Seconds())
 	}
+	// Mobile NAT: ensure keepalive so handshakes stay open without inbound traffic.
+	if tp.PersistentKeepalive <= 0 {
+		tp.PersistentKeepalive = 25
+	}
 	for _, ipnet := range p.AllowedIPs {
 		tp.AllowedIPs.Add(ipnet.String())
 	}

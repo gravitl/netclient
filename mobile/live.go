@@ -42,6 +42,14 @@ func (c *Client) StartLiveUpdates() {
 	c.startLiveLocked()
 }
 
+// StopLiveUpdates stops the shared agent runtime. Call from the main app
+// before handing control-plane ownership to the Packet Tunnel extension.
+func (c *Client) StopLiveUpdates() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopLiveLocked()
+}
+
 func (c *Client) startLiveLocked() {
 	if c.agent != nil && c.agent.Running() {
 		return

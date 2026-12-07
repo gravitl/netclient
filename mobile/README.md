@@ -145,9 +145,8 @@ See `netmaker-ios/README.md` for project layout and ownership split (VPN backend
 
 ### P0 — datapath (blocks real VPN)
 
-- [ ] Integrate wireguard-go (or native WireGuard) with platform TUN file descriptors
+- [x] iOS (`netmaker-ios`): WireGuardKit + `WireGuardAdapter` from `TunnelConfig`
 - [ ] Android: `VpnService` builder apply of addresses / routes / DNS / peers from `TunnelConfig`
-- [ ] iOS (`netmaker-ios`): `NEPacketTunnelProvider` network settings + engine from `TunnelConfig`
 - [ ] Produce and CI-publish AAR + XCFramework (`scripts/mobile/bind-*.sh`)
 
 ### P1 — app product

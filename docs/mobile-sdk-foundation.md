@@ -104,7 +104,7 @@ See the TODO checklist in [`mobile/README.md`](../mobile/README.md). iOS app + P
 
 High level:
 
-1. WireGuard + TUN on Android/iOS from `TunnelConfig` (`netmaker-ios` Packet Tunnel)
+1. WireGuard + TUN on Android from `TunnelConfig` (iOS uses WireGuardKit in `netmaker-ios` — see that repo’s `docs/ios-vpn-bringup.md`)
 2. IGW / default routes inside OS VPN frameworks
 3. AAR/XCFramework CI (`publish-ios-xcframework.sh` → `netmaker-ios/ThirdParty`)
 4. Device posture via platform MDM APIs
