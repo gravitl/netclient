@@ -66,16 +66,17 @@ func (c *Client) SetSession(server, token, username, tenantID string) error {
 	}
 	c.mu.Unlock()
 
-	server = config.NormalizeServerHost(server)
+	serverInput := config.NormalizeServerHost(server)
 	token = strings.TrimSpace(token)
-	if server == "" || token == "" {
+	if serverInput == "" || token == "" {
 		err := fmt.Errorf("server and token are required")
 		c.notifyError(ErrCodeConfig, err.Error())
 		return err
 	}
 
 	sess := c.session()
-	sess.set(server, token, username, tenantID)
+	// Store the user-typed host for display; Register seeds/canonicalizes CurrServer.
+	sess.set(serverInput, token, username, tenantID)
 
 	// Wire auth so Pull/Publish use the user JWT for user-owned devices.
 	auth.UserTokenProvider = sess.authToken
@@ -91,11 +92,15 @@ func (c *Client) SetSession(server, token, username, tenantID string) error {
 		}
 	}
 
-	if err := device.Register(server, token, device.RegisterOptions{
+	if err := device.Register(serverInput, token, device.RegisterOptions{
 		Options: mobileDeviceOpts,
 	}); err != nil {
 		c.notifyError(ErrCodeNetwork, err.Error())
 		return err
+	}
+	// Align session server with canonical domain key after register.
+	if domain := strings.TrimPrefix(config.CurrServer, "api."); domain != "" {
+		sess.set(domain, token, username, tenantID)
 	}
 
 	// Sync peers/nodes after register (Pull without daemon restart).
@@ -112,6 +117,42 @@ func (c *Client) SetSession(server, token, username, tenantID string) error {
 	c.notifyStatusLocked()
 	c.notifyTunnelLocked()
 	c.mu.Unlock()
+	return nil
+}
+
+// RestoreSession installs the user JWT for an already-registered host without
+// re-registering, pulling, or starting MQTT. Use this from the Packet Tunnel
+// extension so startTunnel can finish quickly using App Group config written
+// by the main app; call StartLiveUpdates after VPN settings are applied.
+func (c *Client) RestoreSession(server, token, username, tenantID string) error {
+	c.mu.Lock()
+	if err := c.requireInit(); err != nil {
+		c.mu.Unlock()
+		c.notifyError(ErrCodeNotInitialized, err.Error())
+		return err
+	}
+	c.mu.Unlock()
+
+	server = config.NormalizeServerHost(server)
+	token = strings.TrimSpace(token)
+	if server == "" || token == "" {
+		err := fmt.Errorf("server and token are required")
+		c.notifyError(ErrCodeConfig, err.Error())
+		return err
+	}
+
+	sess := c.session()
+	sess.set(server, token, username, tenantID)
+	auth.UserTokenProvider = sess.authToken
+
+	if tenantID != "" {
+		if nc := config.Netclient(); nc != nil {
+			updated := *nc
+			updated.TenantID = tenantID
+			config.UpdateNetclient(updated)
+			_ = config.WriteNetclientConfig()
+		}
+	}
 	return nil
 }
 

@@ -40,6 +40,9 @@ func TestInitializeAndTunnelConfig(t *testing.T) {
 	if status == nil || !status.Initialized {
 		t.Fatalf("expected initialized status, got %#v", status)
 	}
+	if host := config.Netclient(); host == nil || host.ID == uuid.Nil {
+		t.Fatal("expected host id after Initialize")
+	}
 
 	priv, err := wgtypes.GeneratePrivateKey()
 	if err != nil {

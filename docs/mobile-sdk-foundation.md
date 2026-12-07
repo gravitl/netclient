@@ -96,10 +96,12 @@ go test ./mobile/... ./nmclient/... ./device/... ./mqctrl/...
 
 ## Remaining work
 
-See the TODO checklist in [`mobile/README.md`](../mobile/README.md). High level:
+See the TODO checklist in [`mobile/README.md`](../mobile/README.md). iOS app + Packet Tunnel scaffold: sibling repo [`netmaker-ios`](https://github.com/gravitl/netmaker-ios).
 
-1. WireGuard + TUN on Android/iOS from `TunnelConfig`
+High level:
+
+1. WireGuard + TUN on Android/iOS from `TunnelConfig` (`netmaker-ios` Packet Tunnel)
 2. IGW / default routes inside OS VPN frameworks
-3. AAR/XCFramework CI + Kotlin/Swift wrappers
+3. AAR/XCFramework CI (`publish-ios-xcframework.sh` → `netmaker-ios/ThirdParty`)
 4. Device posture via platform MDM APIs
 5. Optional later: dedupe daemon `HostPeerUpdate` / `mqFallbackPull` onto shared apply

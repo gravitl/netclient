@@ -28,6 +28,17 @@ func (h *liveHandler) OnError(message string) {
 	h.c.notifyError(ErrCodeNetwork, message)
 }
 
+// StartLiveUpdates starts MQTT + IGW health after the OS VPN is up.
+// Safe to call multiple times; no-ops if already running.
+func (c *Client) StartLiveUpdates() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.requireInit(); err != nil {
+		return
+	}
+	c.startLiveLocked()
+}
+
 func (c *Client) startLiveLocked() {
 	if c.mq != nil && c.mq.Running() {
 		return

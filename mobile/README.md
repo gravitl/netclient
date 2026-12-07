@@ -116,9 +116,30 @@ One OS VPN tunnel for all connected networks (same aggregation model as host `Ne
 
 Requires `gomobile` (`go install golang.org/x/mobile/cmd/gomobile@latest && gomobile init`), Android NDK (Android), Xcode (iOS). Device binds typically need `CGO_ENABLED=1`.
 
+Publish the iOS framework into the sibling app repo:
+
+```bash
+./scripts/mobile/publish-ios-xcframework.sh   # → ../netmaker-ios/ThirdParty/Netclient.xcframework
+```
+
 ```bash
 go test ./mobile/... ./nmclient/... ./device/... ./mqctrl/...
 ```
+
+### iOS app integration (`netmaker-ios`)
+
+The UI + Packet Tunnel live in [`gravitl/netmaker-ios`](https://github.com/gravitl/netmaker-ios). Backend adapters there consume this SDK:
+
+| Process | Responsibility |
+|---|---|
+| Main app (`NetmakerKit` façade) | Login / network list UI calls `SetSession`, `ConnectDevice`, etc. Starts `NETunnelProviderManager` |
+| Packet Tunnel extension | `Initialize(App Group path)`, apply `TunnelConfig` → `NEPacketTunnelNetworkSettings`, WireGuard on TUN |
+
+**App Group:** both targets must share one group (default in app repo: `group.io.netmaker.netmaker`). Pass the group container path into `Initialize` so host/node JSON and desired state are visible to the extension.
+
+**gomobile Swift names:** XCFramework module is `Netclient` (`import Netclient`). Go package types bind as `Mobile*` (e.g. `MobileNewClient()`, `MobileClient`, `MobileTunnelConfig`).
+
+See `netmaker-ios/README.md` for project layout and ownership split (VPN backend vs UI).
 
 ## TODO
 
@@ -126,12 +147,12 @@ go test ./mobile/... ./nmclient/... ./device/... ./mqctrl/...
 
 - [ ] Integrate wireguard-go (or native WireGuard) with platform TUN file descriptors
 - [ ] Android: `VpnService` builder apply of addresses / routes / DNS / peers from `TunnelConfig`
-- [ ] iOS: `NEPacketTunnelProvider` network settings + engine from `TunnelConfig`
+- [ ] iOS (`netmaker-ios`): `NEPacketTunnelProvider` network settings + engine from `TunnelConfig`
 - [ ] Produce and CI-publish AAR + XCFramework (`scripts/mobile/bind-*.sh`)
 
 ### P1 — app product
 
-- [ ] Thin Kotlin / Swift wrapper libraries (separate app repos)
+- [ ] Thin Kotlin wrapper (Android app repo); iOS façade lives in `netmaker-ios/NetmakerKit`
 - [ ] Map IGW / internet-exit `AllowedIPs` (`0.0.0.0/0`, `::/0`) through OS VPN frameworks
 - [ ] VPN-process lifecycle: keep MQTT + exit-health loop alive while tunnel is up
 - [ ] Cold start: re-`Initialize`, restore session token if stored, `RestoreDesiredConnections`

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/gravitl/netclient/config"
@@ -12,6 +13,31 @@ import (
 	"github.com/gravitl/netmaker/models"
 	"github.com/gravitl/netmaker/schema"
 )
+
+// ConfigureServerAPI seeds servers.json with a dialable API host before device
+// HTTP calls (same role as desktop POST /server → UpsertPartialServer).
+// serverInput may be api.<domain> or a bare domain; the map key is always the
+// bare domain. Returns that domain key.
+func ConfigureServerAPI(serverInput string) (string, error) {
+	host := config.NormalizeServerHost(serverInput)
+	if host == "" {
+		return "", fmt.Errorf("server is required")
+	}
+	domain := strings.TrimPrefix(host, "api.")
+	api := config.NormalizeServerAPI(host)
+	if existing := config.GetServer(domain); existing != nil {
+		api = config.PreferExistingServerAPI(existing.API, api)
+	}
+	if !config.IsUsableServerAPI(api, domain) {
+		return "", fmt.Errorf("server API host not configured")
+	}
+	if err := config.UpsertPartialServer(domain, api); err != nil {
+		return "", err
+	}
+	config.CurrServer = domain
+	_ = config.SetCurrServerCtxInFile(domain)
+	return domain, nil
+}
 
 // EnsureRegisterServerConf fills missing broker/API fields and normalizes server identity.
 func EnsureRegisterServerConf(opts Options, resp *models.RegisterResponse, server, token string) error {
@@ -99,11 +125,11 @@ type RegisterOptions struct {
 // Register registers the host via POST /api/v1/device/register using a user JWT,
 // then applies the response to local config via nmclient (no daemon restart).
 func Register(server, token string, regOpts RegisterOptions) error {
-	server = config.NormalizeServerHost(server)
-	if server != "" && config.CurrServer != server {
-		_ = config.SetCurrServerCtxInFile(server)
-		config.CurrServer = server
+	domain, err := ConfigureServerAPI(server)
+	if err != nil {
+		return err
 	}
+	server = domain
 	host := regOpts.Host
 	if host.ID == uuid.Nil {
 		prepared, err := nmclient.PrepareHostForRegistration()

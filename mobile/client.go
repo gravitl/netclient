@@ -8,6 +8,7 @@ import (
 	"github.com/gravitl/netclient/config"
 	"github.com/gravitl/netclient/device"
 	"github.com/gravitl/netclient/mqctrl"
+	"github.com/gravitl/netclient/nmclient"
 )
 
 // Client is the mobile SDK entrypoint.
@@ -45,6 +46,11 @@ func (c *Client) Initialize(configDir string) error {
 	_, _ = config.ReadNetclientConfig()
 	_ = config.ReadNodeConfig()
 	_ = config.ReadServerConf()
+
+	// Mirror desktop cmd.checkConfig: seed host ID, keys, name, etc.
+	if err := nmclient.EnsureLocalHostDefaults(); err != nil {
+		return fmt.Errorf("initialize host defaults: %w", err)
+	}
 
 	c.initialized = true
 	c.notifyStatusLocked()

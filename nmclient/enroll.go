@@ -8,10 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/gravitl/netclient/auth"
 	"github.com/gravitl/netclient/config"
 	"github.com/gravitl/netclient/ncutils"
@@ -37,43 +35,14 @@ func ParseEnrollmentToken(token string) (models.EnrollmentToken, error) {
 	return serverData, nil
 }
 
-// EnsureHostIdentity fills name/ID/password on first join and persists the host.
+// EnsureHostIdentity fills missing local host identity fields before register.
+// Unlike the old "first join only" gate, ID/keys are ensured even when CurrServer
+// is already seeded (e.g. mobile ConfigureServerAPI before device register).
 func EnsureHostIdentity() error {
-	host := config.Netclient()
-	if host == nil {
-		return errors.New("netclient config not loaded")
-	}
-	var shouldUpdateHost bool
 	if len(config.CurrServer) == 0 {
 		logger.Log(1, "performing first join")
-		if len(host.Name) == 0 {
-			if name, err := os.Hostname(); err == nil {
-				host.Name = name
-			} else {
-				hostName := ncutils.RandomString(12)
-				logger.Log(0, "host name not found, continuing with", hostName)
-				host.Name = hostName
-			}
-			shouldUpdateHost = true
-		}
-		if host.ID == uuid.Nil {
-			id, err := uuid.NewUUID()
-			if err != nil {
-				return err
-			}
-			host.ID = id
-			shouldUpdateHost = true
-		}
-		if len(host.HostPass) == 0 {
-			host.HostPass = ncutils.RandomString(32)
-			shouldUpdateHost = true
-		}
 	}
-	if shouldUpdateHost {
-		config.UpdateNetclient(*host)
-		return config.WriteNetclientConfig()
-	}
-	return nil
+	return EnsureLocalHostDefaults()
 }
 
 // PrepareHostForRegistration refreshes local interfaces and host identity fields.
