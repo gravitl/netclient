@@ -19,6 +19,10 @@ type daemonAgentHandler struct{}
 
 func (daemonAgentHandler) OnPeerUpdate(nmclient.PeerUpdateResult) {}
 
+func (daemonAgentHandler) OnSessionEnded(reason string) {
+	slog.Info("agent: session ended (portable MQTT)", "reason", reason)
+}
+
 func (daemonAgentHandler) OnError(message string) {
 	slog.Warn("agent: error", "error", message)
 }

@@ -38,9 +38,16 @@ func (r *Runtime) checkinLoop(ctx context.Context) {
 	hostTicker := time.NewTicker(defaultHostSettingsTick)
 	defer hostTicker.Stop()
 
-	// Initial check-in so the server sees the host promptly.
+	// Initial check-in + public IP detect so the server sees the host promptly.
 	if r.opts.EnableCheckIn {
-		_ = nmclient.PublishCheckIn()
+		if err := nmclient.PublishCheckIn(); err != nil {
+			slog.Warn("agent: initial check-in failed", "error", err)
+		}
+		r.runPublicIPDetect()
+	}
+	// First metrics pass soon after start (full interval still applies after).
+	if r.opts.EnableMetrics {
+		go r.publishMetricsOnce()
 	}
 
 	for {
@@ -52,7 +59,7 @@ func (r *Runtime) checkinLoop(ctx context.Context) {
 				continue
 			}
 			if err := nmclient.PublishCheckIn(); err != nil {
-				slog.Debug("agent: check-in failed", "error", err)
+				slog.Warn("agent: check-in failed", "error", err)
 			}
 		case <-metricTicker.C:
 			if !r.opts.EnableMetrics || config.CurrServer == "" {
@@ -63,31 +70,39 @@ func (r *Runtime) checkinLoop(ctx context.Context) {
 			if !r.opts.EnableCheckIn || config.CurrServer == "" {
 				continue
 			}
-			if r.opts.DetectPublicIP != nil {
-				ip4, ip6 := r.opts.DetectPublicIP()
-				_ = ip4
-				_ = ip6
-				// Callers that need publish-on-change should do it inside DetectPublicIP.
+			r.runPublicIPDetect()
+			// Heartbeat host update (endpoints already applied by DetectPublicIP).
+			if err := nmclient.PublishHostUpdate(models.HostUpdate{Action: models.UpdateHost}); err != nil {
+				slog.Warn("agent: host update failed", "error", err)
 			}
-			_ = nmclient.PublishHostUpdate(models.HostUpdate{Action: models.UpdateHost})
 		}
 	}
+}
+
+func (r *Runtime) runPublicIPDetect() {
+	if r.opts.DetectPublicIP == nil {
+		return
+	}
+	ip4, ip6 := r.opts.DetectPublicIP()
+	slog.Debug("agent: public IP detect", "ipv4", ip4, "ipv6", ip6)
 }
 
 func (r *Runtime) publishMetricsOnce() {
 	server := config.GetServer(config.CurrServer)
 	if server == nil || !server.IsPro {
+		slog.Debug("agent: metrics skipped (nil server or not pro)")
 		return
 	}
 	response, err := nmclient.FetchPeerInfo()
 	if err != nil {
-		slog.Debug("agent: peer info for metrics", "error", err)
+		slog.Warn("agent: peer info for metrics", "error", err)
 		return
 	}
 	metricsPort := server.MetricsPort
 	if metricsPort == 0 {
 		metricsPort = 51821
 	}
+	published := 0
 	for _, node := range config.GetNodes() {
 		if !node.Connected {
 			continue
@@ -97,14 +112,16 @@ func (r *Runtime) publishMetricsOnce() {
 			continue
 		}
 		node := node
+		published++
 		go r.publishNodeMetrics(&node, metricsPort, peerMap)
 	}
+	slog.Info("agent: metrics collect started", "networks", published, "port", metricsPort)
 }
 
 func (r *Runtime) publishNodeMetrics(node *config.Node, metricPort int, peerInfo models.PeerMap) {
 	m, err := metrics.Collect(node.Network, peerInfo, metricPort)
 	if err != nil {
-		slog.Debug("agent: metrics collect", "network", node.Network, "error", err)
+		slog.Warn("agent: metrics collect", "network", node.Network, "error", err)
 		// Still publish connectivity map from Collect's partial fill when possible.
 		if m == nil {
 			return
@@ -122,6 +139,8 @@ func (r *Runtime) publishNodeMetrics(node *config.Node, metricPort int, peerInfo
 		NewMetrics: *m,
 	}
 	if err := nmclient.PublishHostUpdate(hu); err != nil {
-		slog.Debug("agent: metrics publish", "error", err)
+		slog.Warn("agent: metrics publish", "error", err)
+		return
 	}
+	slog.Info("agent: metrics published", "network", node.Network, "peers", len(m.Connectivity))
 }

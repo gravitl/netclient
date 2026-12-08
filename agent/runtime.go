@@ -19,6 +19,7 @@ import (
 type Handler interface {
 	OnPeerUpdate(result nmclient.PeerUpdateResult)
 	OnPullApplied(pull models.HostPull, result nmclient.ApplyPullResult)
+	OnSessionEnded(reason string)
 	OnError(message string)
 }
 
@@ -86,6 +87,9 @@ func (r *Runtime) Start(parent context.Context, opts Options) error {
 		if err := r.mq.Start(mqctrl.Options{
 			Handler: mqttHandler{r: r},
 			Hooks:   opts.Hooks,
+			OnCollectMetrics: func() {
+				go r.publishMetricsOnce()
+			},
 		}); err != nil {
 			cancel()
 			r.cancel = nil
@@ -115,7 +119,8 @@ func (r *Runtime) Start(parent context.Context, opts Options) error {
 		"fallback", opts.EnableFallbackPull,
 		"checkin", opts.EnableCheckIn,
 		"metrics", opts.EnableMetrics,
-		"igw", opts.EnableIGWHealth)
+		"igw", opts.EnableIGWHealth,
+		"detect_public_ip", opts.DetectPublicIP != nil)
 	return nil
 }
 
@@ -205,6 +210,33 @@ func (h mqttHandler) OnPeerUpdate(result nmclient.PeerUpdateResult) {
 	h.r.emitPeer(result)
 }
 
+func (h mqttHandler) OnPullApplied(pull models.HostPull, result nmclient.ApplyPullResult) {
+	h.r.emitPull(pull, result)
+}
+
+func (h mqttHandler) OnSessionEnded(reason string) {
+	h.r.emitSessionEnded(reason)
+}
+
 func (h mqttHandler) OnError(message string) {
 	h.r.emitError(message)
+}
+
+func (r *Runtime) emitSessionEnded(reason string) {
+	r.mu.Lock()
+	h := r.opts.Handler
+	r.mu.Unlock()
+	if h != nil {
+		h.OnSessionEnded(reason)
+	}
+}
+
+// RefreshMQTTSubscriptions re-subscribes node/DNS topics after local join/leave.
+func (r *Runtime) RefreshMQTTSubscriptions() {
+	r.mu.Lock()
+	mq := r.mq
+	r.mu.Unlock()
+	if mq != nil {
+		mq.RefreshSubscriptions()
+	}
 }

@@ -14,6 +14,7 @@ type nopHandler struct{}
 
 func (nopHandler) OnPeerUpdate(nmclient.PeerUpdateResult)                       {}
 func (nopHandler) OnPullApplied(models.HostPull, nmclient.ApplyPullResult)      {}
+func (nopHandler) OnSessionEnded(string)                                        {}
 func (nopHandler) OnError(string)                                               {}
 
 func TestRuntimeStartStopWithoutMQTT(t *testing.T) {

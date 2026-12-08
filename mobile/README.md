@@ -161,7 +161,10 @@ See `netmaker-ios/README.md` for project layout and ownership split (VPN backend
 
 - [x] Shared `agent.Runtime` for MQTT / fallback / check-in / metrics / IGW (see `docs/agent-parity.md`)
 - [ ] Keep this README and `docs/mobile-sdk-foundation.md` in sync with API surface
-- [ ] Move daemon STUN / endpoint detection / peer-watch onto `agent` hooks
+- [x] Public IP / STUN via `nmclient.DetectPublicIP` on `agent.Options` (mobile)
+- [x] Metrics without wgctrl: TCP probes + `UpdateWireGuardRuntimeConfig` (WireGuardKit UAPI)
+- [x] MQTT topic parity in `mqctrl` (peers/host, host/update, node/update, dns/sync)
+- [ ] Peer LAN endpoint detection / peer-watch onto `agent` hooks
 - [ ] If host packages are ever imported from mobile: retag `linux && !android` / `darwin && !ios` + stubs
 - [ ] End-to-end smoke: enroll → connect → mesh ping → exit select → failover
 

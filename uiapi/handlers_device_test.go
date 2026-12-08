@@ -287,6 +287,16 @@ func TestClearSessionKeepsTokenOnQuit(t *testing.T) {
 	clearSessionForTest()
 	setupTestSession("api.example.com", "alice", "keep-me")
 	setStatus(Running)
+	host := config.Netclient()
+	require.NotNil(t, host)
+	prevTenant := host.TenantID
+	host.TenantID = "tenant-prev-user"
+	config.UpdateNetclient(*host)
+	t.Cleanup(func() {
+		h := config.Netclient()
+		h.TenantID = prevTenant
+		config.UpdateNetclient(*h)
+	})
 
 	require.NoError(t, clearSession(false))
 	assert.Equal(t, Idle, getStatus())
@@ -294,12 +304,15 @@ func TestClearSessionKeepsTokenOnQuit(t *testing.T) {
 	_, user, token := sessionToken()
 	assert.Equal(t, "alice", user)
 	assert.Equal(t, "keep-me", token)
+	assert.Equal(t, "tenant-prev-user", config.Netclient().TenantID,
+		"disconnect-only clear must keep tenant stamp for same-session restore")
 
 	require.NoError(t, clearSession(true))
 	assert.False(t, isSessionActive(), "logout must wipe JWT")
 	_, user, token = sessionToken()
 	assert.Empty(t, user)
 	assert.Empty(t, token)
+	assert.Empty(t, config.Netclient().TenantID, "logout must clear stale tenant stamp")
 }
 
 func TestForceLogoutClearsTokenAndKeepsServer(t *testing.T) {

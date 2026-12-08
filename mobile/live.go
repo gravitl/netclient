@@ -27,6 +27,17 @@ func (h *liveHandler) OnPullApplied(_ models.HostPull, _ nmclient.ApplyPullResul
 	h.c.mu.Unlock()
 }
 
+func (h *liveHandler) OnSessionEnded(reason string) {
+	if h.c == nil {
+		return
+	}
+	// Async: ClearSession stops the agent/MQTT; must not run inside the MQTT callback.
+	go func(c *Client, why string) {
+		_ = c.ClearSession()
+		c.notifyError(ErrCodeNetwork, "session ended: "+why)
+	}(h.c, reason)
+}
+
 func (h *liveHandler) OnError(message string) {
 	h.c.notifyError(ErrCodeNetwork, message)
 }
@@ -66,6 +77,7 @@ func (c *Client) startLiveLocked() {
 		EnableCheckIn:      true,
 		EnableMetrics:      true,
 		EnableIGWHealth:    true,
+		DetectPublicIP:     nmclient.DetectPublicIP,
 		DeviceOpts:         mobileDeviceOpts,
 		SessionAuth: func() (server, token, username, tenantID string) {
 			return sess.snapshot()

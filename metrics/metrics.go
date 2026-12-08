@@ -29,6 +29,11 @@ const defaultProbeConcurrency = 32
 
 // Collect - collects metrics. Per-peer probes run in parallel (bounded by
 // probeConcurrency()) so a slow or unreachable peer does not delay the rest.
+//
+// Peer byte/handshake stats come from wgctrl when available; otherwise from
+// the userspace cache populated by ApplyUAPIConfig / SetPeerStats (mobile).
+// When neither has a device, TCP/ICMP probes still run so connectivity metrics
+// can be published.
 func Collect(network string, peerMap models.PeerMap, metricPort int) (*models.Metrics, error) {
 	mi := 15
 	server := config.GetServer(config.CurrServer)
@@ -40,18 +45,8 @@ func Collect(network string, peerMap models.PeerMap, metricPort int) (*models.Me
 	}
 	var metrics models.Metrics
 	metrics.Connectivity = make(map[string]models.Metric)
-	var wgclient, err = wgctrl.New()
-	if err != nil {
-		fillUnconnectedData(&metrics, peerMap, mi)
-		return &metrics, err
-	}
-	defer wgclient.Close()
-	device, err := wgclient.Device(ncutils.GetInterfaceName())
-	if err != nil {
-		fillUnconnectedData(&metrics, peerMap, mi)
-		return &metrics, err
-	}
-	// TODO handle freebsd??
+
+	wgPeerByKey := loadWGPeers()
 
 	var (
 		wg  sync.WaitGroup
@@ -59,17 +54,7 @@ func Collect(network string, peerMap models.PeerMap, metricPort int) (*models.Me
 		sem = make(chan struct{}, probeConcurrency())
 	)
 
-	wgPeers := make(map[string]int)
-	for i, peer := range device.Peers {
-		wgPeers[peer.PublicKey.String()] = i
-	}
 	for pubKey := range peerMap {
-		var wgPeer wgtypes.Peer
-		index, ok := wgPeers[pubKey]
-		if ok {
-			wgPeer = device.Peers[index]
-		}
-
 		peer := peerMap[pubKey]
 		if peer.ID == "" || peer.Address == "" {
 			logger.Log(0, "attempted to parse metrics for invalid peer from server", peer.ID, peer.Address)
@@ -80,6 +65,8 @@ func Collect(network string, peerMap models.PeerMap, metricPort int) (*models.Me
 			logger.Log(0, "skipping metrics for user-owned device", peer.ID, peer.Address)
 			continue
 		}
+
+		wgPeer := wgPeerByKey[pubKey]
 
 		wg.Add(1)
 		sem <- struct{}{}
@@ -104,6 +91,7 @@ func Collect(network string, peerMap models.PeerMap, metricPort int) (*models.Me
 			if !newMetric.Connected {
 				if wgPeer.ReceiveBytes > 0 &&
 					wgPeer.TransmitBytes > 0 &&
+					!wgPeer.LastHandshakeTime.IsZero() &&
 					time.Now().Before(wgPeer.LastHandshakeTime.Add(time.Minute<<1)) {
 					newMetric.Connected = true
 					newMetric.Uptime = int64(mi)
@@ -121,6 +109,28 @@ func Collect(network string, peerMap models.PeerMap, metricPort int) (*models.Me
 	fillUnconnectedData(&metrics, peerMap, mi)
 	fillSummary(&metrics, peerMap)
 	return &metrics, nil
+}
+
+// loadWGPeers returns peer traffic stats keyed by base64 public key.
+func loadWGPeers() map[string]wgtypes.Peer {
+	out := make(map[string]wgtypes.Peer)
+
+	// Prefer live kernel/userspace device via wgctrl when present (desktop).
+	if client, err := wgctrl.New(); err == nil {
+		defer client.Close()
+		if device, err := client.Device(ncutils.GetInterfaceName()); err == nil {
+			for _, peer := range device.Peers {
+				out[peer.PublicKey.String()] = peer
+			}
+			return out
+		}
+	}
+
+	// Mobile / WireGuardKit: use UAPI stats pushed into the cache.
+	for k, stat := range snapshotPeerStats() {
+		out[k] = peerStatAsWG(stat)
+	}
+	return out
 }
 
 // fillSummary - summarises connectivity to the node peers in peerMap, for the
@@ -184,10 +194,16 @@ func ExtPeerConnStatus(address string, count int) (bool, int64) {
 		if count <= 0 {
 			count = 3
 		}
-		pinger.SetPrivileged(true)
+		// Prefer unprivileged ICMP first (works in more sandboxes); fall back
+		// to privileged, then TCP :443 if ICMP is blocked (common on iOS NE).
+		pinger.SetPrivileged(false)
 		pinger.Count = count
 		pinger.Timeout = time.Second * 2
 		err = pinger.Run()
+		if err != nil {
+			pinger.SetPrivileged(true)
+			err = pinger.Run()
+		}
 		if err != nil {
 			slog.Debug("failed ping for metrics on peer address", "address", address, "err", err)
 		} else {
@@ -202,6 +218,10 @@ func ExtPeerConnStatus(address string, count int) (bool, int64) {
 			}
 		}
 	}
+	if !connected {
+		// TCP fallback for environments where ICMP is unavailable.
+		connected, latency = PeerConnStatus(address, 443, count)
+	}
 
 	slog.Debug("[metrics] external peer connectivity check complete", "address", address, "connected", connected, "latency", latency)
 	return connected, latency
@@ -215,7 +235,7 @@ func PeerConnStatus(address string, port, counter int) (connected bool, latency 
 
 	//ipv6 address adding []
 	parseHost := net.ParseIP(address)
-	if parseHost.To16() != nil {
+	if parseHost != nil && parseHost.To4() == nil {
 		// ipv6
 		address = fmt.Sprintf("[%s]", address)
 	}

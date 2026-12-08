@@ -58,9 +58,9 @@ functions (CLI/daemon) calls nmclient for pull/enroll, then daemon / WireGuard a
 | Exit list / select / nearest | `ListExitNodes` / `SelectExitNode` / `SelectNearestExitNode` |
 | Desired exit persistence | `config.SetDesiredExitNode` (same) |
 | Desired-network restore on login | `RestoreDesiredConnections` (from `SetSession`) |
-| MQTT live peer push | shared `agent.Runtime` → `mqctrl` → `OnTunnelConfigUpdated` |
+| MQTT live peer / host / node push | shared `agent.Runtime` → `mqctrl` (peers + host/update + node/update + dns/sync) → `OnTunnelConfigUpdated` |
 | MQTT fallback HTTP pull | shared `agent.Runtime` (`EnableFallbackPull`) |
-| Check-in / metrics | shared `agent.Runtime` (desktop still uses `functions.Checkin` for STUN) |
+| Check-in / metrics / public IP | shared `agent.Runtime` + `nmclient.DetectPublicIP` (desktop STUN also still in `functions.Checkin`) |
 | Overlay latency ranking | `device.AttachOverlayLatencies` |
 | IGW unhealthy failover | `agent.Runtime` + `device.ExitFailover` |
 

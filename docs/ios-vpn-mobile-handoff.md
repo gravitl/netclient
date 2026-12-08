@@ -12,6 +12,8 @@ The iOS Network Extension process must own WireGuard + MQTT after VPN is up. The
 | `StartLiveUpdates` | Extension: start shared `agent.Runtime` **after** Connected |
 | `StopLiveUpdates` | App: stop agent before `startVPNTunnel` so only the extension runs MQTT |
 | `GetTunnelConfig` | Snapshot for OS VPN; mobile default keepalive **25s** when unset |
+| `StartLiveUpdates` → `DetectPublicIP` | `nmclient.DetectPublicIP` (STUN ephemeral + HTTP); publishes `UpdateHost` on change |
+| `StartLiveUpdates` → MQTT | `mqctrl`: `peers/host`, `host/update`, `node/update`, `host/dns/sync` |
 
 ## Contract with the app
 
