@@ -166,8 +166,6 @@ func (c *FlowTracker) handleEvent(event ct.Event) error {
 	}
 
 	flowID := c.getFlowID(event.Flow)
-	sentCounter := c.getSentCounter(event.Flow, direction)
-	receivedCounter := c.getReceivedCounter(event.Flow, direction)
 
 	flow := *event.Flow
 	var icmpType, icmpCode uint8
@@ -199,10 +197,10 @@ func (c *FlowTracker) handleEvent(event ct.Event) error {
 		Dst:         c.participantEnricher(flow.TupleOrig.IP.DestinationAddress, startTime),
 		StartTsMs:   startTime.UnixMilli(),
 		EndTsMs:     flow.Timestamp.Stop.UnixMilli(),
-		BytesSent:   sentCounter.Bytes,
-		BytesRecv:   receivedCounter.Bytes,
-		PacketsSent: sentCounter.Packets,
-		PacketsRecv: receivedCounter.Packets,
+		BytesSent:   event.Flow.CountersOrig.Bytes,
+		BytesRecv:   event.Flow.CountersReply.Bytes,
+		PacketsSent: event.Flow.CountersOrig.Packets,
+		PacketsRecv: event.Flow.CountersReply.Packets,
 		Status:      uint32(flow.Status),
 		Version:     time.Now().UnixMilli(),
 	})
@@ -253,28 +251,6 @@ func (c *FlowTracker) inferNetworkAndDirection(flow *ct.Flow) (string, pbflow.Di
 	})
 
 	return networkID, direction
-}
-
-func (c *FlowTracker) getSentCounter(flow *ct.Flow, direction pbflow.Direction) ct.Counter {
-	switch direction {
-	case pbflow.Direction_DIR_INGRESS:
-		return flow.CountersReply
-	case pbflow.Direction_DIR_EGRESS:
-		return flow.CountersOrig
-	default:
-		return ct.Counter{}
-	}
-}
-
-func (c *FlowTracker) getReceivedCounter(flow *ct.Flow, direction pbflow.Direction) ct.Counter {
-	switch direction {
-	case pbflow.Direction_DIR_INGRESS:
-		return flow.CountersOrig
-	case pbflow.Direction_DIR_EGRESS:
-		return flow.CountersReply
-	default:
-		return ct.Counter{}
-	}
 }
 
 func (c *FlowTracker) enableAccounting() error {
