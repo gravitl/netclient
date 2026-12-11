@@ -190,6 +190,28 @@ func TestUpdateServerConfigDoesNotClobberApiPrefixWithBaseDomain(t *testing.T) {
 	assert.Equal(t, "api.nm.example.com", Servers["nm.example.com"].APIHost)
 }
 
+func TestUpdateServerConfigKeepsServerNameForTenantKey(t *testing.T) {
+	tenant := "abdc97c9-a332-4979-9220-99d1da3c753b"
+	serverName := tenant + ".app.prod.netmaker.io"
+	Servers = map[string]Server{
+		tenant: {Name: tenant, ServerConfig: models.ServerConfig{Server: tenant}},
+	}
+	CurrServer = tenant
+	defer func() {
+		Servers = make(map[string]Server)
+		CurrServer = ""
+	}()
+
+	UpdateServerConfig(&models.ServerConfig{
+		Server: serverName,
+		API:    "api-" + tenant + ".app.prod.netmaker.io:443",
+	})
+	assert.Equal(t, tenant, Servers[tenant].Name)
+	assert.Equal(t, serverName, Servers[tenant].Server)
+	// Lookups by SERVER_NAME (MQTT topic, node.Server) resolve to the tenant entry.
+	assert.Equal(t, tenant, GetServer(serverName).Name)
+}
+
 func TestUpdateServerConfigDoesNotPersistTenantUUIDAsAPI(t *testing.T) {
 	tenant := "abdc97c9-a332-4979-9220-99d1da3c753b"
 	good := "api-" + tenant + ".app.prod.netmaker.io:443"

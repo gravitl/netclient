@@ -141,6 +141,15 @@ func handleRegisterResponse(registerResponse *models.RegisterResponse) {
 	}
 	// Identity is bare domain; API stays host:port for HTTPS.
 	serverKey := canonicalServerID(registerResponse.ServerConf.Server)
+	// Tenant-ID keyed server (Desktop SaaS): the key stays the tenant ID already
+	// in CurrServer; ServerConf.Server keeps the real SERVER_NAME.
+	serverName := ""
+	if cur := canonicalServerID(config.CurrServer); cur != "" && config.IsTenantServerKey(cur) &&
+		canonicalServerID(registerResponse.ServerConf.TenantID) == cur &&
+		serverKey != "" && !config.IsTenantServerKey(serverKey) {
+		serverName = serverKey
+		serverKey = cur
+	}
 	if serverKey == "" {
 		serverKey = canonicalServerID(registerResponse.ServerConf.API)
 	}
@@ -165,6 +174,9 @@ func handleRegisterResponse(registerResponse *models.RegisterResponse) {
 	}
 	registerResponse.ServerConf.API = api
 	registerResponse.ServerConf.Server = serverKey
+	if serverName != "" {
+		registerResponse.ServerConf.Server = serverName
+	}
 
 	config.CurrServer = serverKey
 	config.UpdateServerConfig(&registerResponse.ServerConf)

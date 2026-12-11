@@ -200,6 +200,9 @@ func loadSession() {
 		migrateLegacyServer(stored.PendingServer)
 		applyPersistedUserSession(stored)
 		_ = saveUserSession()
+		// One-time migration: drop the legacy file so a later logout (which
+		// deletes .uisession.json) cannot resurrect this stale session.
+		_ = os.Remove(legacySessionPath())
 		return
 	}
 }
@@ -314,10 +317,28 @@ func clearSession(clearToken bool) error {
 	session.notice = SessionNotice{}
 	session.mu.Unlock()
 	if clearToken {
+		// UI logout must not leave a stale host tenant stamp from the previous
+		// user/session; desktop register/device headers read Netclient.TenantID.
+		clearLocalHostTenantStamp()
+		// Legacy ctx.json would otherwise be re-migrated on next load.
+		_ = os.Remove(legacySessionPath())
 		return os.Remove(userSessionPath())
 	}
 	// App quit / disconnect-only: keep JWT so Desktop can restore the session.
 	return saveUserSession()
+}
+
+func clearLocalHostTenantStamp() {
+	host := config.Netclient()
+	if host == nil {
+		return
+	}
+	if strings.TrimSpace(host.TenantID) == "" {
+		return
+	}
+	host.TenantID = ""
+	config.UpdateNetclient(*host)
+	_ = config.WriteNetclientConfig()
 }
 
 // EnsureSessionLoaded reads the persisted desktop session into memory.

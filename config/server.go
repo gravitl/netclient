@@ -521,7 +521,14 @@ func UpdateServerConfig(cfg *models.ServerConfig) {
 	if key == "" {
 		return
 	}
+	// SaaS/MSP tenant keys (Desktop) keep the server's real SERVER_NAME in Server;
+	// it is what the server uses in MQTT topics and node.Server. Other servers
+	// use the key as before.
+	serverName := NormalizeServerHost(cfg.Server)
 	cfg.Server = key
+	if IsTenantServerKey(key) && serverName != "" && !IsTenantServerKey(serverName) {
+		cfg.Server = serverName
+	}
 	server, ok := Servers[key]
 	if !ok {
 		for existingKey, existing := range Servers {
