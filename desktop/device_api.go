@@ -217,7 +217,11 @@ func ensureRegisterServerConf(resp *models.RegisterResponse, server, token strin
 		return fmt.Errorf("server API host not configured")
 	}
 	resp.ServerConf.API = api
-	resp.ServerConf.Server = domain
+	// Tenant-ID keyed servers keep the SERVER_NAME the server returned.
+	if serverName := config.NormalizeServerHost(resp.ServerConf.Server); !(config.IsTenantServerKey(domain) &&
+		serverName != "" && !config.IsTenantServerKey(serverName)) {
+		resp.ServerConf.Server = domain
+	}
 	return nil
 }
 
@@ -243,7 +247,13 @@ func RegisterDeviceOnServer(server, token string) error {
 	if err := ensureRegisterServerConf(&registerResponse, server, token); err != nil {
 		return err
 	}
-	config.CurrServer = registerResponse.ServerConf.Server
+	// CurrServer is the servers.json key (tenant ID for SaaS), not necessarily
+	// ServerConf.Server (SERVER_NAME).
+	if server != "" {
+		config.CurrServer = server
+	} else {
+		config.CurrServer = registerResponse.ServerConf.Server
+	}
 	_ = config.SetCurrServerCtxInFile(config.CurrServer)
 	functions.HandleRegisterResponse(&registerResponse)
 	return nil
