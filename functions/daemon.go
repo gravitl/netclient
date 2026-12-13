@@ -604,15 +604,12 @@ func setupMQTT(server *config.Server) error {
 	return nil
 }
 
-// mqTopicServer returns the server segment the Netmaker server uses in its
-// MQTT topics (SERVER_NAME). It is stored in Server; the servers.json key
-// (Name) can differ, e.g. the tenant ID for SaaS Desktop.
+// mqTopicServer returns the server segment the Netmaker server uses in its MQTT
+// topics. That is server itself, unless the entry recorded a different
+// SERVER_NAME (MQServerName), e.g. a Desktop SaaS entry keyed by tenant ID.
 func mqTopicServer(server string) string {
-	server = config.NormalizeServerHost(server)
-	if srv := config.GetServer(server); srv != nil {
-		if name := config.NormalizeServerHost(srv.Server); name != "" {
-			return name
-		}
+	if srv := config.GetServer(server); srv != nil && srv.MQServerName != "" {
+		return config.NormalizeServerHost(srv.MQServerName)
 	}
 	return server
 }
@@ -621,7 +618,7 @@ func mqTopicServer(server string) string {
 // should be called for each server host is registered on.
 func setHostSubscription(client mqtt.Client, server string) {
 	hostID := config.Netclient().ID
-	server = mqTopicServer(server)
+	server = mqTopicServer(config.NormalizeServerHost(server))
 	peerTopic := fmt.Sprintf("peers/host/%s/%s", hostID.String(), server)
 	slog.Info("subscribing to host updates for", "host", hostID, "server", server)
 	slog.Debug("subscribing to host peer updates", "host", hostID, "server", server, "topic", peerTopic)
@@ -654,7 +651,7 @@ func setSubscriptions(client mqtt.Client, node *config.Node) {
 // setDNSSubscriptions sets MQ client subscriptions for a specific node config
 // should be called for each node belonging to a given server
 func setDNSSubscriptions(client mqtt.Client, node *config.Node, server string) {
-	server = mqTopicServer(server)
+	server = mqTopicServer(config.NormalizeServerHost(server))
 	if token := client.Subscribe(fmt.Sprintf("host/dns/sync/%s/%s", node.Network, server), 0, mqtt.MessageHandler(DNSSync)); token.WaitTimeout(MQ_TIMEOUT*time.Second) && token.Error() != nil {
 		if token.Error() == nil {
 			slog.Error("unable to subscribe to DNS sync for node ", "node", node.ID, "error", "connection timeout")

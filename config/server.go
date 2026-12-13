@@ -47,7 +47,11 @@ const ServerLockfile = "netclient-servers.lck"
 // Server represents a server configuration
 type Server struct {
 	models.ServerConfig
-	Name           string              `json:"name" yaml:"name"`
+	Name string `json:"name" yaml:"name"`
+	// MQServerName is the server's own name (SERVER_NAME) as it appears in
+	// MQTT topics, kept only when it differs from the map key / Name (e.g. the
+	// tenant ID key used by Desktop SaaS). Empty for every other server.
+	MQServerName   string              `json:"mq_server_name,omitempty" yaml:"mq_server_name,omitempty"`
 	MQID           uuid.UUID           `json:"mqid" yaml:"mqid"`
 	Nodes          map[string]bool     `json:"nodes" yaml:"nodes"`
 	AccessKey      string              `json:"accesskey" yaml:"accesskey"`
@@ -306,7 +310,7 @@ func serverIdentifierMatches(srv Server, id string) bool {
 	if id == "" {
 		return false
 	}
-	for _, candidate := range []string{srv.Name, srv.Server, srv.API} {
+	for _, candidate := range []string{srv.Name, srv.Server, srv.API, srv.MQServerName} {
 		if NormalizeServerHost(candidate) == id {
 			return true
 		}
@@ -521,14 +525,8 @@ func UpdateServerConfig(cfg *models.ServerConfig) {
 	if key == "" {
 		return
 	}
-	// SaaS/MSP tenant keys (Desktop) keep the server's real SERVER_NAME in Server;
-	// it is what the server uses in MQTT topics and node.Server. Other servers
-	// use the key as before.
 	serverName := NormalizeServerHost(cfg.Server)
 	cfg.Server = key
-	if IsTenantServerKey(key) && serverName != "" && !IsTenantServerKey(serverName) {
-		cfg.Server = serverName
-	}
 	server, ok := Servers[key]
 	if !ok {
 		for existingKey, existing := range Servers {
@@ -577,6 +575,12 @@ func UpdateServerConfig(cfg *models.ServerConfig) {
 		cfg.MetricsPort = server.MetricsPort
 	}
 	server.Name = key
+	// Remember the server's own name when it differs from the key; MQTT topics
+	// use it (see functions.mqTopicServer). Never cleared by a payload that
+	// merely echoes the key (register responses are rewritten that way).
+	if serverName != "" && serverName != key {
+		server.MQServerName = serverName
+	}
 	server.MQID = netclient.ID
 	server.ServerConfig = *cfg
 	Servers[key] = server

@@ -408,7 +408,7 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 	}
 
 	if saveServerConfig {
-		config.UpdateServer(serverName, *server)
+		config.UpdateServer(server.Name, *server)
 		_ = config.WriteServerConfig()
 	}
 	dns.ApplyForUpdate(server, dnsChange, exitRoutingChanged)
@@ -523,7 +523,7 @@ func HostUpdate(client mqtt.Client, msg mqtt.Message) {
 			return
 		}
 		server.Nodes[hostUpdate.Node.Network] = true
-		config.UpdateServer(serverName, *server)
+		config.UpdateServer(server.Name, *server)
 		config.WriteNodeConfig()
 		config.WriteServerConfig()
 		Pull(false, false, true)
@@ -1119,7 +1119,7 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 	}
 
 	if saveServerConfig {
-		config.UpdateServer(serverName, *server)
+		config.UpdateServer(server.Name, *server)
 		_ = config.WriteServerConfig()
 	}
 	dns.ApplyForUpdate(server, dnsChange, exitRoutingChanged)

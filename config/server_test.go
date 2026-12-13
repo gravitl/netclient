@@ -190,11 +190,12 @@ func TestUpdateServerConfigDoesNotClobberApiPrefixWithBaseDomain(t *testing.T) {
 	assert.Equal(t, "api.nm.example.com", Servers["nm.example.com"].APIHost)
 }
 
-func TestUpdateServerConfigKeepsServerNameForTenantKey(t *testing.T) {
+func TestUpdateServerConfigRecordsMQServerNameForTenantKey(t *testing.T) {
 	tenant := "abdc97c9-a332-4979-9220-99d1da3c753b"
 	serverName := tenant + ".app.prod.netmaker.io"
+	api := "api-" + tenant + ".app.prod.netmaker.io:443"
 	Servers = map[string]Server{
-		tenant: {Name: tenant, ServerConfig: models.ServerConfig{Server: tenant}},
+		tenant: {Name: tenant, ServerConfig: models.ServerConfig{API: api}},
 	}
 	CurrServer = tenant
 	defer func() {
@@ -202,14 +203,28 @@ func TestUpdateServerConfigKeepsServerNameForTenantKey(t *testing.T) {
 		CurrServer = ""
 	}()
 
-	UpdateServerConfig(&models.ServerConfig{
-		Server: serverName,
-		API:    "api-" + tenant + ".app.prod.netmaker.io:443",
-	})
+	UpdateServerConfig(&models.ServerConfig{Server: serverName, API: api})
 	assert.Equal(t, tenant, Servers[tenant].Name)
-	assert.Equal(t, serverName, Servers[tenant].Server)
-	// Lookups by SERVER_NAME (MQTT topic, node.Server) resolve to the tenant entry.
+	assert.Equal(t, tenant, Servers[tenant].Server)
+	assert.Equal(t, serverName, Servers[tenant].MQServerName)
+	// Messages carry SERVER_NAME in the topic; it must resolve to the entry.
 	assert.Equal(t, tenant, GetServer(serverName).Name)
+
+	// A payload that only echoes the key (register response) keeps the name.
+	UpdateServerConfig(&models.ServerConfig{Server: tenant, API: api})
+	assert.Equal(t, serverName, Servers[tenant].MQServerName)
+}
+
+func TestUpdateServerConfigNoMQServerNameWhenKeyIsServerName(t *testing.T) {
+	Servers = map[string]Server{}
+	CurrServer = "nm.example.com"
+	defer func() {
+		Servers = make(map[string]Server)
+		CurrServer = ""
+	}()
+
+	UpdateServerConfig(&models.ServerConfig{Server: "nm.example.com", API: "api.nm.example.com:443"})
+	assert.Equal(t, "", Servers["nm.example.com"].MQServerName)
 }
 
 func TestUpdateServerConfigDoesNotPersistTenantUUIDAsAPI(t *testing.T) {
