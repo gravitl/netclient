@@ -419,7 +419,8 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 		_ = flow.GetManager().Stop()
 	}
 
-	if peerUpdate.Host.ManageSSH {
+	// Desktop/RAC builds never run the embedded SSH server (all OS).
+	if peerUpdate.Host.ManageSSH && !IsDesktopBuild() {
 		if err := sshserver.GetManager().Start(peerUpdate.AddressIdentityMap, peerUpdate.SshAuthorizedIdentities); err != nil {
 			slog.Error("[sshserver] failed to start", "error", err)
 		}
@@ -1129,7 +1130,8 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 		_ = flow.GetManager().Stop()
 	}
 
-	if pullResponse.Host.ManageSSH {
+	// Desktop/RAC builds never run the embedded SSH server (all OS).
+	if pullResponse.Host.ManageSSH && !IsDesktopBuild() {
 		if err := sshserver.GetManager().Start(pullResponse.AddressIdentityMap, pullResponse.SshAuthorizedIdentities); err != nil {
 			slog.Error("[sshserver] failed to start", "error", err)
 		}

@@ -490,10 +490,17 @@ func releaseSession(w http.ResponseWriter, r *http.Request) {
 	if err := releaseSessionFn(false, false); err != nil {
 		slog.Warn("uiapi error releasing session", "error", err)
 	}
-	if err := clearSession(clearToken); err != nil {
-		slog.Warn("uiapi error clearing session", "error", err)
+	clearErr := clearSession(clearToken)
+	if clearErr != nil {
+		slog.Warn("uiapi error clearing session", "error", clearErr)
 	}
 	setStatus(Idle)
+	if clearErr != nil {
+		// A surviving session file would auto-login on next launch.
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(ErrorResponse{Message: clearErr.Error()})
+		return
+	}
 	slog.Debug("uiapi logout complete")
 	w.WriteHeader(http.StatusOK)
 }

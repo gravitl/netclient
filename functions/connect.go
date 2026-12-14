@@ -155,6 +155,10 @@ func disconnectNetwork(network string, restart, forgetDesired bool) error {
 			dns.ScheduleReconfigure()
 		}
 		if !restart {
+			// Logout / session release skips the daemon restart but must still
+			// drop the overlay address and its proto-kernel route, otherwise
+			// e.g. 100.x.y.0/24 and the node /32 linger on the iface.
+			flushIfaceAfterDisconnect()
 			return nil
 		}
 		// Peers/IGW/DNS already handled above. Skip full connection-change

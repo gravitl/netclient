@@ -2,6 +2,9 @@ package uiapi
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -200,6 +203,9 @@ func loadSession() {
 		migrateLegacyServer(stored.PendingServer)
 		applyPersistedUserSession(stored)
 		_ = saveUserSession()
+		// One-time migration: drop the legacy file so a later logout (which
+		// deletes .uisession.json) cannot resurrect this stale session.
+		_ = os.Remove(legacySessionPath())
 		return
 	}
 }
@@ -288,7 +294,11 @@ func saveUserSession() error {
 	}
 	session.mu.RUnlock()
 	if stored.Username == "" && stored.AuthToken == "" {
-		return os.Remove(userSessionPath())
+		// Nothing to persist; a missing file is already the desired state.
+		if err := os.Remove(userSessionPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
 	}
 	data, err := json.Marshal(stored)
 	if err != nil {
@@ -298,6 +308,18 @@ func saveUserSession() error {
 		return err
 	}
 	return os.WriteFile(userSessionPath(), data, 0600)
+}
+
+// removeSessionFiles deletes the persisted session (and the legacy ctx.json,
+// which would otherwise be re-migrated). Missing files are not an error.
+func removeSessionFiles() error {
+	var errs []error
+	for _, path := range []string{legacySessionPath(), userSessionPath()} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("remove %s: %w", path, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func clearSession(clearToken bool) error {
@@ -314,10 +336,17 @@ func clearSession(clearToken bool) error {
 	session.notice = SessionNotice{}
 	session.mu.Unlock()
 	if clearToken {
-		return os.Remove(userSessionPath())
+		// UI logout must not leave a stale host tenant stamp from the previous
+		// user/session; desktop register/device headers read Netclient.TenantID.
+		clearLocalHostTenantStamp()
+		return removeSessionFiles()
 	}
 	// App quit / disconnect-only: keep JWT so Desktop can restore the session.
 	return saveUserSession()
+}
+
+func clearLocalHostTenantStamp() {
+	config.ClearNetclientTenantID()
 }
 
 // EnsureSessionLoaded reads the persisted desktop session into memory.

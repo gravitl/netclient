@@ -142,6 +142,13 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 			}
 			ip4, _, _ := holePunchWgPort(4, 0)
 			ip6, _, _ := holePunchWgPort(6, 0)
+			// A single failed probe must not look like a lost endpoint (it would
+			// clear it and HardRestart). Retry before accepting nil.
+			ip4 = reprobeIfLost(ctx, 4, ip4, config.HostPublicIP != nil)
+			ip6 = reprobeIfLost(ctx, 6, ip6, config.HostPublicIP6 != nil)
+			if ctx.Err() != nil {
+				return
+			}
 			if ip4 == nil && ip6 == nil {
 				continue
 			}
@@ -213,6 +220,35 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 		}
 
 	}
+}
+
+const (
+	ipReprobeAttempts = 3
+	ipReprobeDelay    = 2 * time.Second
+)
+
+// reprobeIfLost retries the public IP probe when it returned nil although an
+// address was previously known, so a transient probe failure is not treated as
+// the endpoint being lost. Returns the first non-nil result, else nil.
+func reprobeIfLost(ctx context.Context, proto int, ip net.IP, hadPrev bool) net.IP {
+	if ip != nil || !hadPrev {
+		return ip
+	}
+	for i := 1; i <= ipReprobeAttempts; i++ {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(ipReprobeDelay):
+		}
+		if wireguard.IGWRoutingActive() {
+			return nil
+		}
+		if retry, _, _ := holePunchWgPort(proto, 0); retry != nil {
+			logger.Log(0, fmt.Sprintf("ipv%d probe recovered on retry %d", proto, i))
+			return retry
+		}
+	}
+	return nil
 }
 
 // hostUpdateWithServer - used to send host updates to server via restful api.
