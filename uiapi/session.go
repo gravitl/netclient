@@ -202,11 +202,23 @@ func loadSession() {
 	if stored, ok := loadLegacyUserSession(); ok {
 		migrateLegacyServer(stored.PendingServer)
 		applyPersistedUserSession(stored)
-		_ = saveUserSession()
-		// One-time migration: drop the legacy file so a later logout (which
-		// deletes .uisession.json) cannot resurrect this stale session.
-		_ = os.Remove(legacySessionPath())
+		persistMigratedLegacySession()
 		return
+	}
+}
+
+// persistMigratedLegacySession saves the in-memory session to .uisession.json
+// and then drops the legacy ctx.json so a later logout (which deletes
+// .uisession.json) cannot resurrect the stale session. ctx.json is removed only
+// after the save succeeds; otherwise it is the sole copy and the migration is
+// retried on the next load.
+func persistMigratedLegacySession() {
+	if err := saveUserSession(); err != nil {
+		slog.Warn("uiapi legacy session migration failed; keeping ctx.json", "error", err)
+		return
+	}
+	if err := os.Remove(legacySessionPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("uiapi could not remove migrated legacy ctx.json", "error", err)
 	}
 }
 
@@ -310,11 +322,12 @@ func saveUserSession() error {
 	return os.WriteFile(userSessionPath(), data, 0600)
 }
 
-// removeSessionFiles deletes the persisted session (and the legacy ctx.json,
-// which would otherwise be re-migrated). Missing files are not an error.
+// removeSessionFiles deletes the persisted session and the legacy session files
+// (ctx.json and .uisession.json), which migrateLegacyConfig/loadSession would
+// otherwise re-import on next load. Missing files are not an error.
 func removeSessionFiles() error {
 	var errs []error
-	for _, path := range []string{legacySessionPath(), userSessionPath()} {
+	for _, path := range []string{legacySessionPath(), legacyUISessionPath(), userSessionPath()} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("remove %s: %w", path, err))
 		}

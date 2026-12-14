@@ -30,6 +30,63 @@ func TestClearSessionLogoutMissingFilesIsNotAnError(t *testing.T) {
 	require.NoError(t, clearSession(false))
 }
 
+func TestClearSessionLogoutRemovesLegacyUISession(t *testing.T) {
+	SetConfigPathForTest(t.TempDir())
+	prevLegacy := legacyPathForTest
+	SetLegacyConfigPathForTest(t.TempDir())
+	t.Cleanup(func() {
+		SetConfigPathForTest("")
+		SetLegacyConfigPathForTest(prevLegacy)
+	})
+
+	clearSessionForTest()
+	legacy := legacyUISessionPath()
+	require.NoError(t, os.WriteFile(legacy, []byte(`{"username":"alice","auth_token":"token"}`), 0o600))
+
+	// Sanity: without cleanup the legacy file is re-imported.
+	migrateLegacyConfig()
+	_, err := os.Stat(userSessionPath())
+	require.NoError(t, err)
+
+	require.NoError(t, clearSession(true))
+	_, err = os.Stat(legacy)
+	assert.True(t, os.IsNotExist(err), "legacy .uisession.json must be removed on logout")
+
+	// Next load must not resurrect the session.
+	migrateLegacyConfig()
+	_, err = os.Stat(userSessionPath())
+	assert.True(t, os.IsNotExist(err), "legacy session must not be re-migrated after logout")
+}
+
+func TestPersistMigratedLegacySessionKeepsCtxWhenSaveFails(t *testing.T) {
+	SetConfigPathForTest(t.TempDir())
+	prevLegacy := legacyPathForTest
+	SetLegacyConfigPathForTest(t.TempDir())
+	t.Cleanup(func() {
+		SetConfigPathForTest("")
+		SetLegacyConfigPathForTest(prevLegacy)
+	})
+
+	clearSessionForTest()
+	setupTestSession("api.example.com", "alice", "token")
+	ctx := legacySessionPath()
+	require.NoError(t, os.WriteFile(ctx, []byte(`{"username":"alice","auth_token":"token"}`), 0o600))
+
+	// A directory at the destination makes the save fail.
+	require.NoError(t, os.MkdirAll(userSessionPath(), 0o775))
+	persistMigratedLegacySession()
+	_, err := os.Stat(ctx)
+	assert.NoError(t, err, "ctx.json is the only copy and must survive a failed save")
+
+	// Once the save works, the legacy file is dropped.
+	require.NoError(t, os.RemoveAll(userSessionPath()))
+	persistMigratedLegacySession()
+	_, err = os.Stat(userSessionPath())
+	assert.NoError(t, err)
+	_, err = os.Stat(ctx)
+	assert.True(t, os.IsNotExist(err), "ctx.json must be removed after a successful save")
+}
+
 func TestClearSessionLogoutReportsRemoveFailure(t *testing.T) {
 	SetConfigPathForTest(t.TempDir())
 	t.Cleanup(func() { SetConfigPathForTest("") })

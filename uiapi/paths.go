@@ -25,7 +25,19 @@ func SetConfigPathForTest(dir string) {
 	configPathForTest = dir
 }
 
+// legacyPathForTest, when non-empty, redirects the legacy desktop config dir
+// for tests so they never touch the real shared directory.
+var legacyPathForTest string
+
+// SetLegacyConfigPathForTest redirects legacyDesktopConfigPath. Pass "" to restore.
+func SetLegacyConfigPathForTest(dir string) {
+	legacyPathForTest = dir
+}
+
 func legacyDesktopConfigPath() string {
+	if legacyPathForTest != "" {
+		return legacyPathForTest
+	}
 	switch runtime.GOOS {
 	case "windows":
 		return filepath.Join("C:\\", "Users", "Public", "netmaker-rac")
@@ -34,6 +46,12 @@ func legacyDesktopConfigPath() string {
 	default:
 		return filepath.Join("/", "opt", "netmaker-rac")
 	}
+}
+
+// legacyUISessionPath is the pre-migration .uisession.json that
+// migrateLegacyConfig copies into the config dir when the destination is missing.
+func legacyUISessionPath() string {
+	return filepath.Join(legacyDesktopConfigPath(), ".uisession.json")
 }
 
 func ensureConfigDir() error {
@@ -55,10 +73,9 @@ func migrateLegacyFile(dest, src string, perm os.FileMode) {
 }
 
 func migrateLegacyConfig() {
-	legacy := legacyDesktopConfigPath()
 	migrateLegacyFile(
 		filepath.Join(GetConfigPath(), ".uisession.json"),
-		filepath.Join(legacy, ".uisession.json"),
+		legacyUISessionPath(),
 		0600,
 	)
 }
