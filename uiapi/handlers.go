@@ -107,6 +107,16 @@ func configureServer(w http.ResponseWriter, r *http.Request) {
 	}
 	// Desktop may show Login while the daemon still has a JWT (logout/GUI desync).
 	// Release that session instead of forcing a manual logout dance.
+	enrolledBefore := config.IsRegisteredToServer(domain)
+	var beforeServer, beforeTenant string
+	if existing := config.GetServer(domain); existing != nil {
+		beforeServer = strings.TrimSpace(existing.Server)
+		beforeTenant = strings.TrimSpace(existing.TenantID)
+	}
+	uiLog(0, fmt.Sprintf(
+		"uiapi: POST /server adopting %s (was_enrolled=%v server=%q tenant=%q curr=%q)",
+		domain, enrolledBefore, beforeServer, beforeTenant, config.CurrServer,
+	))
 	if err := releaseSessionForServerChange("change server to " + domain); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(ErrorResponse{Message: err.Error()})
@@ -130,7 +140,16 @@ func configureServer(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(ErrorResponse{Message: err.Error()})
 		return
 	}
-	uiLog(0, fmt.Sprintf("uiapi: server set to %s (api %s)", domain, api))
+	enrolledAfter := config.IsRegisteredToServer(domain)
+	var afterServer, afterTenant string
+	if existing := config.GetServer(domain); existing != nil {
+		afterServer = strings.TrimSpace(existing.Server)
+		afterTenant = strings.TrimSpace(existing.TenantID)
+	}
+	uiLog(0, fmt.Sprintf(
+		"uiapi: server set to %s (api %s) enrolled_after=%v server=%q tenant=%q",
+		domain, api, enrolledAfter, afterServer, afterTenant,
+	))
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -378,16 +397,11 @@ func configureSession(w http.ResponseWriter, r *http.Request) {
 	if !handoff && req.TenantID == "" && prevTenant != "" && prevUser == req.Username {
 		req.TenantID = prevTenant
 	}
-	slog.Debug("uiapi PUT /session begin",
-		"server", server,
-		"user", req.Username,
-		"prev_user", prevUser,
-		"tenant_in", reqTenantIn,
-		"prev_tenant", prevTenant,
-		"tenant_effective", req.TenantID,
-		"handoff", handoff,
-		"token_len", len(req.AuthToken),
-	)
+	uiLog(0, fmt.Sprintf(
+		"uiapi PUT /session begin server=%q user=%q tenant=%q prev_tenant=%q handoff=%v enrolled=%v token_len=%d",
+		server, req.Username, req.TenantID, prevTenant, handoff,
+		config.IsRegisteredToServer(server), len(req.AuthToken),
+	))
 
 	// Verify server version before registering the host so an old controller
 	// never receives a Desktop enrollment. Do this before handoff unregister:
@@ -495,7 +509,10 @@ func releaseSession(w http.ResponseWriter, r *http.Request) {
 	// re-registers instead of skipping enroll and failing pull as unauthorized.
 	// MSP same-server tenant switches use leave+register and must not pass this.
 	demoteServer := r.URL.Query().Get("demote_server") == "true"
-	slog.Debug("uiapi DELETE /session", "clear_token", clearToken, "demote_server", demoteServer)
+	uiLog(0, fmt.Sprintf(
+		"uiapi DELETE /session clear_token=%v demote_server=%v curr=%q enrolled=%v",
+		clearToken, demoteServer, config.CurrServer, config.IsRegisteredToServer(config.CurrServer),
+	))
 	cancelSessionRestore()
 	setStatus(Closing)
 	// Logout tears down tunnels and clears the JWT when clear_token is set.
@@ -511,6 +528,11 @@ func releaseSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if demoteServer && clearToken && clearErr == nil {
 		demoteCurrServerEnrollment()
+	} else if demoteServer {
+		uiLog(0, fmt.Sprintf(
+			"uiapi: demote_server requested but skipped (clear_token=%v clear_err=%v)",
+			clearToken, clearErr != nil,
+		))
 	}
 	setStatus(Idle)
 	if clearErr != nil {
@@ -528,11 +550,13 @@ func releaseSession(w http.ResponseWriter, r *http.Request) {
 func demoteCurrServerEnrollment() {
 	server := config.CurrServer
 	if server == "" {
+		uiLog(0, "uiapi: demote_server skipped; CurrServer empty")
 		return
 	}
+	wasEnrolled := config.IsRegisteredToServer(server)
 	kept := config.DemoteServerToPartial(server)
 	if kept == "" {
-		slog.Debug("uiapi: demote_server skipped; no demotable CurrServer entry", "server", server)
+		uiLog(0, fmt.Sprintf("uiapi: demote_server skipped; no demotable entry for %q (was_enrolled=%v)", server, wasEnrolled))
 		return
 	}
 	config.CurrServer = kept
@@ -543,7 +567,10 @@ func demoteCurrServerEnrollment() {
 		slog.Warn("uiapi: failed to write servers.json after demote", "error", err)
 		return
 	}
-	slog.Info("uiapi: demoted CurrServer enrollment for tenant switch", "server", kept)
+	uiLog(0, fmt.Sprintf(
+		"uiapi: demoted CurrServer enrollment for tenant switch server=%q was_enrolled=%v now_enrolled=%v",
+		kept, wasEnrolled, config.IsRegisteredToServer(kept),
+	))
 }
 
 func listConnectionsHandler(w http.ResponseWriter, r *http.Request) {
