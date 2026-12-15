@@ -31,3 +31,29 @@ func TestGetCurrServerNameDoesNotFallbackToSoleServer(t *testing.T) {
 	assert.Empty(t, getCurrServerName())
 	assert.Equal(t, "nm.example.nip.io", config.ResolveServerKey(""))
 }
+
+func TestCurrentServerAPIEmptyWhenCurrServerCleared(t *testing.T) {
+	prevServers := config.Servers
+	prevCurr := config.CurrServer
+	defer func() {
+		config.Servers = prevServers
+		config.CurrServer = prevCurr
+	}()
+
+	// MSP-shaped: one servers.json entry left after Settings clear.
+	config.Servers = map[string]config.Server{
+		"msp.example.com": {
+			Name: "msp.example.com",
+			ServerConfig: models.ServerConfig{
+				Server:  "msp.example.com",
+				API:     "api.msp.example.com:443",
+				APIHost: "api.msp.example.com",
+			},
+		},
+	}
+	config.CurrServer = ""
+
+	assert.Empty(t, currentServerAPI(""))
+	assert.Empty(t, currentServerAPIHost(""))
+	assert.Empty(t, configuredServerAPI(""))
+}

@@ -279,9 +279,14 @@ func desiredNetworksForSession(username, tenantID string) []string {
 
 // currentServerAPI returns the API host:port from servers.json (Server.API).
 // Prefer servers.json; if missing for a self-hosted domain, return api.<server>.
+// Empty CurrServer (Settings clear) must not adopt the sole servers.json entry —
+// ResolveServer("") would otherwise leak MSP API and Desktop would re-bind.
 func currentServerAPI(server string) string {
 	if server == "" {
 		server = getCurrServerName()
+	}
+	if server == "" {
+		return ""
 	}
 	if api := configuredServerAPI(server); api != "" {
 		return api
@@ -298,6 +303,9 @@ func currentServerAPI(server string) string {
 func currentServerAPIHost(server string) string {
 	if server == "" {
 		server = getCurrServerName()
+	}
+	if server == "" {
+		return ""
 	}
 	srv := config.GetServer(server)
 	if srv == nil {
@@ -322,6 +330,9 @@ func currentServerAPIHost(server string) string {
 func configuredServerAPI(server string) string {
 	if server == "" {
 		server = getCurrServerName()
+	}
+	if server == "" {
+		return ""
 	}
 	if srv := config.GetServer(server); srv != nil && strings.TrimSpace(srv.API) != "" {
 		api := config.NormalizeServerAPI(srv.API)
