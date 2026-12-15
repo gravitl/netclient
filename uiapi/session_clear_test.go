@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/gravitl/netclient/config"
+	"github.com/gravitl/netmaker/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -121,4 +123,50 @@ func TestReleaseSessionHandlerFailsWhenSessionFileSurvives(t *testing.T) {
 	rec = httptest.NewRecorder()
 	releaseSession(rec, httptest.NewRequest(http.MethodDelete, "/session?clear_token=true", nil))
 	assert.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestReleaseSessionDemoteServerClearsEnrollment(t *testing.T) {
+	dir := t.TempDir()
+	SetConfigPathForTest(dir)
+	t.Cleanup(func() {
+		SetConfigPathForTest("")
+		config.Servers = make(map[string]config.Server)
+		config.CurrServer = ""
+	})
+
+	clearSessionForTest()
+	setupTestSession("tenant.example.com", "alice", "token")
+	SetHandlers(HandlerDeps{
+		ReleaseSession: func(clearServer bool, unregisterHost bool) error { return nil },
+	})
+	t.Cleanup(func() { SetHandlers(HandlerDeps{}) })
+
+	config.Servers = map[string]config.Server{
+		"tenant.example.com": {
+			Name: "tenant.example.com",
+			ServerConfig: models.ServerConfig{
+				Server:   "tenant.example.com",
+				API:      "api.tenant.example.com:443",
+				APIHost:  "api.tenant.example.com",
+				TenantID: "tenant-a",
+			},
+		},
+	}
+	config.CurrServer = "tenant.example.com"
+	require.True(t, config.IsRegisteredToServer("tenant.example.com"))
+
+	rec := httptest.NewRecorder()
+	releaseSession(rec, httptest.NewRequest(
+		http.MethodDelete,
+		"/session?clear_token=true&demote_server=true",
+		nil,
+	))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.False(t, config.IsRegisteredToServer("tenant.example.com"),
+		"SaaS soft switch must demote CurrServer so the next login re-registers")
+	srv := config.GetServer("tenant.example.com")
+	require.NotNil(t, srv)
+	assert.Equal(t, "api.tenant.example.com:443", srv.API)
+	assert.Empty(t, srv.Server)
+	assert.Empty(t, srv.TenantID)
 }

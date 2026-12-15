@@ -480,7 +480,11 @@ func configureSession(w http.ResponseWriter, r *http.Request) {
 
 func releaseSession(w http.ResponseWriter, r *http.Request) {
 	clearToken := r.URL.Query().Get("clear_token") == "true"
-	slog.Debug("uiapi DELETE /session", "clear_token", clearToken)
+	// SaaS Switch Tenant soft-clear: demote CurrServer so the next PUT /session
+	// re-registers instead of skipping enroll and failing pull as unauthorized.
+	// MSP same-server tenant switches use leave+register and must not pass this.
+	demoteServer := r.URL.Query().Get("demote_server") == "true"
+	slog.Debug("uiapi DELETE /session", "clear_token", clearToken, "demote_server", demoteServer)
 	cancelSessionRestore()
 	setStatus(Closing)
 	// Logout tears down tunnels and clears the JWT when clear_token is set.
@@ -494,6 +498,9 @@ func releaseSession(w http.ResponseWriter, r *http.Request) {
 	if clearErr != nil {
 		slog.Warn("uiapi error clearing session", "error", clearErr)
 	}
+	if demoteServer && clearToken && clearErr == nil {
+		demoteCurrServerEnrollment()
+	}
 	setStatus(Idle)
 	if clearErr != nil {
 		// A surviving session file would auto-login on next launch.
@@ -503,6 +510,29 @@ func releaseSession(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Debug("uiapi logout complete")
 	w.WriteHeader(http.StatusOK)
+}
+
+// demoteCurrServerEnrollment turns the current servers.json entry into a
+// Settings-style partial so IsRegisteredToServer is false until re-register.
+func demoteCurrServerEnrollment() {
+	server := config.CurrServer
+	if server == "" {
+		return
+	}
+	kept := config.DemoteServerToPartial(server)
+	if kept == "" {
+		slog.Debug("uiapi: demote_server skipped; no demotable CurrServer entry", "server", server)
+		return
+	}
+	config.CurrServer = kept
+	if err := config.SetCurrServerCtxInFile(kept); err != nil {
+		slog.Warn("uiapi: failed to persist server ctx after demote", "error", err)
+	}
+	if err := config.WriteServerConfig(); err != nil {
+		slog.Warn("uiapi: failed to write servers.json after demote", "error", err)
+		return
+	}
+	slog.Info("uiapi: demoted CurrServer enrollment for tenant switch", "server", kept)
 }
 
 func listConnectionsHandler(w http.ResponseWriter, r *http.Request) {
