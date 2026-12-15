@@ -20,6 +20,7 @@ import (
 	"github.com/gravitl/netclient/sshserver"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/models"
+	"github.com/gravitl/netmaker/schema"
 )
 
 type nftablesManager struct {
@@ -1344,7 +1345,7 @@ func (n *nftablesManager) getExprForProto(proto models.Protocol, isv4 bool) []ex
 	}
 	var protoExpr *expr.Cmp
 	switch proto {
-	case models.UDP:
+	case schema.UDP:
 
 		protoExpr = &expr.Cmp{
 			Register: 1,
@@ -1352,13 +1353,13 @@ func (n *nftablesManager) getExprForProto(proto models.Protocol, isv4 bool) []ex
 			Data:     []byte{syscall.IPPROTO_UDP}, // UDP protocol number
 		}
 
-	case models.TCP:
+	case schema.TCP:
 		protoExpr = &expr.Cmp{
 			Register: 1,
 			Op:       expr.CmpOpEq,
 			Data:     []byte{syscall.IPPROTO_TCP}, // TCP protocol number
 		}
-	case models.ICMP:
+	case schema.ICMP:
 		if isv4 {
 			protoExpr = &expr.Cmp{
 				Register: 1,
@@ -1707,7 +1708,7 @@ func (n *nftablesManager) InsertIngressRoutingRules(server string, ingressInfo m
 			continue
 		}
 		ruleSpec := []string{"-s", rule.SrcIP.String()}
-		if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != models.ALL {
+		if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != schema.ALL {
 			ruleSpec = append(ruleSpec, "-p", rule.AllowedProtocol.String())
 		}
 		ruleSpec = append(ruleSpec, "-d", rule.DstIP.String())
@@ -1746,7 +1747,7 @@ func (n *nftablesManager) InsertIngressRoutingRules(server string, ingressInfo m
 					Data:     rule.DstIP.IP.To4(), // IPv4 destination address
 				},
 			}
-			if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != models.ALL {
+			if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != schema.ALL {
 				e = append(e, n.getExprForProto(rule.AllowedProtocol, true)...)
 			}
 			if len(rule.AllowedPorts) > 0 {
@@ -1790,7 +1791,7 @@ func (n *nftablesManager) InsertIngressRoutingRules(server string, ingressInfo m
 					Data:     rule.DstIP.IP.To16(), // IPv6 destination address
 				},
 			}
-			if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != models.ALL {
+			if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != schema.ALL {
 				e = append(e, n.getExprForProto(rule.AllowedProtocol, false)...)
 			}
 			if len(rule.AllowedPorts) > 0 {
@@ -1944,7 +1945,7 @@ func (n *nftablesManager) AddAclRules(server string, aclRules map[string]models.
 							continue
 						}
 						ruleSpec := []string{"-s", ip.String(), "-d", dstI.String()}
-						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 							ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 						}
 						if len(aclRule.AllowedPorts) > 0 {
@@ -1956,7 +1957,7 @@ func (n *nftablesManager) AddAclRules(server string, aclRules map[string]models.
 						n.deleteRule(defaultIpTable, aclInputRulesChain, genRuleKey(ruleSpec...))
 						e := []expr.Any{}
 						e = append(e, n.GetIpExpr(ip, dstI)...)
-						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 							e = append(e, n.getExprForProto(aclRule.AllowedProtocol, true)...)
 						}
 						if len(aclRule.AllowedPorts) > 0 {
@@ -1989,7 +1990,7 @@ func (n *nftablesManager) AddAclRules(server string, aclRules map[string]models.
 					}
 				} else {
 					ruleSpec := []string{"-s", ip.String()}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2001,7 +2002,7 @@ func (n *nftablesManager) AddAclRules(server string, aclRules map[string]models.
 					n.deleteRule(defaultIpTable, aclInputRulesChain, genRuleKey(ruleSpec...))
 					e := []expr.Any{}
 					e = append(e, n.GetIpExpr(ip, net.IPNet{})...)
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						e = append(e, n.getExprForProto(aclRule.AllowedProtocol, true)...)
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2044,7 +2045,7 @@ func (n *nftablesManager) AddAclRules(server string, aclRules map[string]models.
 							continue
 						}
 						ruleSpec := []string{"-s", ip.String(), "-d", dstI.String()}
-						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 							ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 						}
 						if len(aclRule.AllowedPorts) > 0 {
@@ -2056,7 +2057,7 @@ func (n *nftablesManager) AddAclRules(server string, aclRules map[string]models.
 						n.deleteRule(defaultIpTable, aclInputRulesChain, genRuleKey(ruleSpec...))
 						e := []expr.Any{}
 						e = append(e, n.GetIpExpr(ip, dstI)...)
-						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 							e = append(e, n.getExprForProto(aclRule.AllowedProtocol, false)...)
 						}
 						if len(aclRule.AllowedPorts) > 0 {
@@ -2089,7 +2090,7 @@ func (n *nftablesManager) AddAclRules(server string, aclRules map[string]models.
 					}
 				} else {
 					ruleSpec := []string{"-s", ip.String()}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2101,7 +2102,7 @@ func (n *nftablesManager) AddAclRules(server string, aclRules map[string]models.
 					n.deleteRule(defaultIpTable, aclInputRulesChain, genRuleKey(ruleSpec...))
 					e := []expr.Any{}
 					e = append(e, n.GetIpExpr(ip, net.IPNet{})...)
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						e = append(e, n.getExprForProto(aclRule.AllowedProtocol, false)...)
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2169,7 +2170,7 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 						continue
 					}
 					ruleSpec := []string{"-s", ip.String(), "-d", dstI.String()}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2181,7 +2182,7 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 					n.deleteRule(defaultIpTable, aclInputRulesChain, genRuleKey(ruleSpec...))
 					e := []expr.Any{}
 					e = append(e, n.GetIpExpr(ip, dstI)...)
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						e = append(e, n.getExprForProto(aclRule.AllowedProtocol, true)...)
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2214,7 +2215,7 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 				}
 			} else {
 				ruleSpec := []string{"-s", ip.String()}
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 				}
 				if len(aclRule.AllowedPorts) > 0 {
@@ -2226,7 +2227,7 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 				n.deleteRule(defaultIpTable, aclInputRulesChain, genRuleKey(ruleSpec...))
 				e := []expr.Any{}
 				e = append(e, n.GetIpExpr(ip, net.IPNet{})...)
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					e = append(e, n.getExprForProto(aclRule.AllowedProtocol, true)...)
 				}
 				if len(aclRule.AllowedPorts) > 0 {
@@ -2270,7 +2271,7 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 						continue
 					}
 					ruleSpec := []string{"-s", ip.String()}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2282,7 +2283,7 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 					n.deleteRule(defaultIpTable, aclInputRulesChain, genRuleKey(ruleSpec...))
 					e := []expr.Any{}
 					e = append(e, n.GetIpExpr(ip, dstI)...)
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						e = append(e, n.getExprForProto(aclRule.AllowedProtocol, false)...)
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2315,7 +2316,7 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 				}
 			} else {
 				ruleSpec := []string{"-s", ip.String()}
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 				}
 				if len(aclRule.AllowedPorts) > 0 {
@@ -2327,7 +2328,7 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 				n.deleteRule(defaultIpTable, aclInputRulesChain, genRuleKey(ruleSpec...))
 				e := []expr.Any{}
 				e = append(e, n.GetIpExpr(ip, net.IPNet{})...)
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					e = append(e, n.getExprForProto(aclRule.AllowedProtocol, false)...)
 				}
 				if len(aclRule.AllowedPorts) > 0 {
@@ -2472,7 +2473,7 @@ func (n *nftablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 				if len(aclRule.Dst) > 0 {
 					for _, dstI := range aclRule.Dst {
 						ruleSpec := []string{"-s", ip.String()}
-						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 							ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 						}
 						if len(aclRule.AllowedPorts) > 0 {
@@ -2485,7 +2486,7 @@ func (n *nftablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 						n.deleteRule(defaultIpTable, aclFwdRulesChain, genRuleKey(ruleSpec...))
 						e := []expr.Any{}
 						e = append(e, n.GetIpExpr(ip, dstI)...)
-						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 							e = append(e, n.getExprForProto(aclRule.AllowedProtocol, true)...)
 						}
 						if len(aclRule.AllowedPorts) > 0 {
@@ -2518,7 +2519,7 @@ func (n *nftablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 					}
 				} else {
 					ruleSpec := []string{"-s", ip.String()}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2530,7 +2531,7 @@ func (n *nftablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 					n.deleteRule(defaultIpTable, aclFwdRulesChain, genRuleKey(ruleSpec...))
 					e := []expr.Any{}
 					e = append(e, n.GetIpExpr(ip, net.IPNet{})...)
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						e = append(e, n.getExprForProto(aclRule.AllowedProtocol, true)...)
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2572,7 +2573,7 @@ func (n *nftablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 				if len(aclRule.Dst6) > 0 {
 					for _, dstI := range aclRule.Dst6 {
 						ruleSpec := []string{"-s", ip.String()}
-						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 							ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 						}
 						if len(aclRule.AllowedPorts) > 0 {
@@ -2585,7 +2586,7 @@ func (n *nftablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 						n.deleteRule(defaultIpTable, aclFwdRulesChain, genRuleKey(ruleSpec...))
 						e := []expr.Any{}
 						e = append(e, n.GetIpExpr(ip, dstI)...)
-						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+						if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 							e = append(e, n.getExprForProto(aclRule.AllowedProtocol, false)...)
 						}
 						if len(aclRule.AllowedPorts) > 0 {
@@ -2617,7 +2618,7 @@ func (n *nftablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 					}
 				} else {
 					ruleSpec := []string{"-s", ip.String()}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2629,7 +2630,7 @@ func (n *nftablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 					n.deleteRule(defaultIpTable, aclFwdRulesChain, genRuleKey(ruleSpec...))
 					e := []expr.Any{}
 					e = append(e, n.GetIpExpr(ip, net.IPNet{})...)
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						e = append(e, n.getExprForProto(aclRule.AllowedProtocol, false)...)
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2687,7 +2688,7 @@ func (n *nftablesManager) UpsertAclEgressRule(server, egressID string, aclRule m
 			if len(aclRule.Dst) > 0 {
 				for _, dstI := range aclRule.Dst {
 					ruleSpec := []string{"-s", ip.String()}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2700,7 +2701,7 @@ func (n *nftablesManager) UpsertAclEgressRule(server, egressID string, aclRule m
 					n.deleteRule(defaultIpTable, aclFwdRulesChain, genRuleKey(ruleSpec...))
 					e := []expr.Any{}
 					e = append(e, n.GetIpExpr(ip, dstI)...)
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						e = append(e, n.getExprForProto(aclRule.AllowedProtocol, true)...)
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2733,7 +2734,7 @@ func (n *nftablesManager) UpsertAclEgressRule(server, egressID string, aclRule m
 				}
 			} else {
 				ruleSpec := []string{"-s", ip.String()}
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 				}
 				if len(aclRule.AllowedPorts) > 0 {
@@ -2745,7 +2746,7 @@ func (n *nftablesManager) UpsertAclEgressRule(server, egressID string, aclRule m
 				n.deleteRule(defaultIpTable, aclFwdRulesChain, genRuleKey(ruleSpec...))
 				e := []expr.Any{}
 				e = append(e, n.GetIpExpr(ip, net.IPNet{})...)
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					e = append(e, n.getExprForProto(aclRule.AllowedProtocol, true)...)
 				}
 				if len(aclRule.AllowedPorts) > 0 {
@@ -2787,7 +2788,7 @@ func (n *nftablesManager) UpsertAclEgressRule(server, egressID string, aclRule m
 			if len(aclRule.Dst6) > 0 {
 				for _, dstI := range aclRule.Dst6 {
 					ruleSpec := []string{"-s", ip.String()}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2800,7 +2801,7 @@ func (n *nftablesManager) UpsertAclEgressRule(server, egressID string, aclRule m
 					n.deleteRule(defaultIpTable, aclFwdRulesChain, genRuleKey(ruleSpec...))
 					e := []expr.Any{}
 					e = append(e, n.GetIpExpr(ip, dstI)...)
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						e = append(e, n.getExprForProto(aclRule.AllowedProtocol, false)...)
 					}
 					if len(aclRule.AllowedPorts) > 0 {
@@ -2833,7 +2834,7 @@ func (n *nftablesManager) UpsertAclEgressRule(server, egressID string, aclRule m
 				}
 			} else {
 				ruleSpec := []string{"-s", ip.String()}
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 				}
 				if len(aclRule.AllowedPorts) > 0 {
@@ -2845,7 +2846,7 @@ func (n *nftablesManager) UpsertAclEgressRule(server, egressID string, aclRule m
 				n.deleteRule(defaultIpTable, aclFwdRulesChain, genRuleKey(ruleSpec...))
 				e := []expr.Any{}
 				e = append(e, n.GetIpExpr(ip, net.IPNet{})...)
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					e = append(e, n.getExprForProto(aclRule.AllowedProtocol, false)...)
 				}
 				if len(aclRule.AllowedPorts) > 0 {

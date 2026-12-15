@@ -1,0 +1,96 @@
+package pqc
+
+import (
+	"math/rand"
+	"time"
+)
+
+const (
+	DefaultRotationInterval = 120 * time.Second
+	DefaultRotationJitter   = 0.10
+	MinRotationInterval     = 60 * time.Second
+	MaxRotationInterval     = 24 * time.Hour
+	DefaultWorkerCount      = 16
+	PreviousPSKRetain       = 30 * time.Second
+)
+
+// ClampRotationInterval enforces safe bounds.
+func ClampRotationInterval(d time.Duration) time.Duration {
+	if d < MinRotationInterval {
+		return MinRotationInterval
+	}
+	if d > MaxRotationInterval {
+		return MaxRotationInterval
+	}
+	return d
+}
+
+// NextRotationTime returns now + interval with ±jitter fraction.
+func NextRotationTime(interval time.Duration, jitterFrac float64) time.Time {
+	interval = ClampRotationInterval(interval)
+	if jitterFrac <= 0 {
+		jitterFrac = DefaultRotationJitter
+	}
+	delta := time.Duration(float64(interval) * jitterFrac)
+	off := time.Duration(0)
+	if delta > 0 {
+		off = time.Duration(rand.Int63n(int64(2*delta)+1)) - delta
+	}
+	return time.Now().Add(interval + off)
+}
+
+// PeerActivity is used to defer rotation for idle peers.
+type PeerActivity struct {
+	LastAppRx     time.Time
+	LastAppTx     time.Time
+	LastHandshake time.Time
+	Offline       bool
+}
+
+// IsIdle reports whether the peer should defer rotation.
+// Metrics probes, keepalives and PQ exchanges should not be counted as app traffic
+// by the caller when populating LastAppRx/Tx.
+func IsIdle(act PeerActivity, idleAfter time.Duration) bool {
+	if act.Offline {
+		return true
+	}
+	if idleAfter <= 0 {
+		idleAfter = 5 * time.Minute
+	}
+	latest := act.LastAppRx
+	if act.LastAppTx.After(latest) {
+		latest = act.LastAppTx
+	}
+	if latest.IsZero() {
+		// No app traffic observed — treat as idle (do not rotate solely due to monitoring).
+		return true
+	}
+	return time.Since(latest) > idleAfter
+}
+
+// ShouldRotate returns true when the peer is due and eligible.
+func ShouldRotate(st *PeerPQState, act PeerActivity, rotateIdle bool) bool {
+	if st == nil || !st.VerifiedProtected || st.Status != StatusActive {
+		return false
+	}
+	if ActivationUnresolved(st) {
+		return false
+	}
+	if st.InFlight {
+		return false
+	}
+	if time.Now().Before(st.NextRotation) {
+		return false
+	}
+	if !rotateIdle && IsIdle(act, 0) {
+		return false
+	}
+	return true
+}
+
+// ScheduleAfterSuccess sets the next rotation deadline.
+func ScheduleAfterSuccess(st *PeerPQState, interval time.Duration) {
+	st.LastRotation = time.Now()
+	st.NextRotation = NextRotationTime(interval, DefaultRotationJitter)
+	st.Status = StatusActive
+}

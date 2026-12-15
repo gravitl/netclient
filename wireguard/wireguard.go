@@ -11,6 +11,7 @@ import (
 	"github.com/gravitl/netclient/cache"
 	"github.com/gravitl/netclient/config"
 	"github.com/gravitl/netclient/ncutils"
+	"github.com/gravitl/netclient/pqc"
 	"github.com/gravitl/netmaker/logger"
 	"golang.org/x/exp/slog"
 	"golang.zx2c4.com/wireguard/wgctrl"
@@ -518,6 +519,15 @@ func SetPeers(replace bool) error {
 			_ = checkIfEgressHAPeer(&peer, data)
 		}
 		peers[i] = peer
+	}
+
+	// Preserve dynamically managed InstalledPSKs. Never inject PendingPSK.
+	if m := pqc.GetManager(); m != nil {
+		local := ""
+		if nc := config.Netclient(); nc != nil {
+			local = nc.PublicKey.String()
+		}
+		peers = m.MergePeersForConfigure(local, peers, replace)
 	}
 
 	GetInterface().Config.Peers = peers

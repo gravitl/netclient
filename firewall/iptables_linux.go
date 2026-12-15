@@ -16,6 +16,7 @@ import (
 	"github.com/gravitl/netclient/sshserver"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/models"
+	"github.com/gravitl/netmaker/schema"
 )
 
 // constants needed to manage and create iptable rules
@@ -753,7 +754,7 @@ func (i *iptablesManager) InsertIngressRoutingRules(server string, ingressInfo m
 				if rule.DstIP.IP != nil {
 					ruleSpec = append(ruleSpec, "-d", rule.DstIP.String())
 				}
-				if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != models.ALL {
+				if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", rule.AllowedProtocol.String())
 				}
 				if strings.Contains(port, "-") {
@@ -770,7 +771,7 @@ func (i *iptablesManager) InsertIngressRoutingRules(server string, ingressInfo m
 			if rule.DstIP.IP != nil {
 				ruleSpec = append(ruleSpec, "-d", rule.DstIP.String())
 			}
-			if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != models.ALL {
+			if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != schema.ALL {
 				ruleSpec = append(ruleSpec, "-p", rule.AllowedProtocol.String())
 			}
 			ruleSpec = append(ruleSpec, "-j", "ACCEPT")
@@ -897,7 +898,7 @@ func (i *iptablesManager) AddAclRules(server string, aclRules map[string]models.
 					if len(dstAllowedIps) > 0 {
 						ruleSpec = append(ruleSpec, "-d", strings.Join(dstAllowedIps, ","))
 					}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if strings.Contains(port, "-") {
@@ -915,7 +916,7 @@ func (i *iptablesManager) AddAclRules(server string, aclRules map[string]models.
 				if len(dstAllowedIps) > 0 {
 					ruleSpec = append(ruleSpec, "-d", strings.Join(dstAllowedIps, ","))
 				}
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 				}
 				//ruleSpec = append(ruleSpec, "-m", "addrtype", "--dst-type", "LOCAL")
@@ -962,7 +963,7 @@ func (i *iptablesManager) AddAclRules(server string, aclRules map[string]models.
 					if len(dstAllowedIps) > 0 {
 						ruleSpec = append(ruleSpec, "-d", strings.Join(dstAllowedIps, ","))
 					}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if strings.Contains(port, "-") {
@@ -980,7 +981,7 @@ func (i *iptablesManager) AddAclRules(server string, aclRules map[string]models.
 				if len(dstAllowedIps) > 0 {
 					ruleSpec = append(ruleSpec, "-d", strings.Join(dstAllowedIps, ","))
 				}
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 				}
 				//ruleSpec = append(ruleSpec, "-m", "addrtype", "--dst-type", "LOCAL")
@@ -1223,7 +1224,7 @@ func (i *iptablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 						continue
 					}
 					ruleSpec := []string{"-s", strings.Join(allowedIps, ",")}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if strings.Contains(port, "-") {
@@ -1243,7 +1244,7 @@ func (i *iptablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 
 			} else {
 				ruleSpec := []string{"-s", strings.Join(allowedIps, ",")}
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 				}
 				if len(allowedDstIps) > 0 {
@@ -1294,7 +1295,7 @@ func (i *iptablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 						continue
 					}
 					ruleSpec := []string{"-s", strings.Join(allowedIps, ",")}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if strings.Contains(port, "-") {
@@ -1312,7 +1313,7 @@ func (i *iptablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 
 			} else {
 				ruleSpec := []string{"-s", strings.Join(allowedIps, ",")}
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 				}
 				if len(allowedDstIps) > 0 {

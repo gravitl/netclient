@@ -25,6 +25,7 @@ import (
 	"github.com/gravitl/netclient/metrics"
 	"github.com/gravitl/netclient/ncutils"
 	"github.com/gravitl/netclient/networking"
+	"github.com/gravitl/netclient/pqc"
 	"github.com/gravitl/netclient/sshserver"
 	"github.com/gravitl/netclient/wireguard"
 	"github.com/gravitl/netmaker/logger"
@@ -271,6 +272,7 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 	ifaceRepaired := wireguard.EnsureNodeAddrs()
 	wireguard.ClearEndpointCachesForRemovedPeers(peerUpdate.Peers)
 	_ = wireguard.SetPeers(peerUpdate.ReplacePeers)
+	notifyPQCPeersUpdated()
 	// Start auto-relay handshake grace as soon as peers hit the device — not
 	// after later setAutoRelayNodes / IGW / DNS work, which can add seconds.
 	if IsDesktopBuild() {
@@ -425,6 +427,11 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 		}
 	} else {
 		_ = sshserver.GetManager().Stop()
+	}
+	if peerUpdate.Host.EnablePQC {
+		initPQCManager(context.Background())
+	} else if m := pqc.GetManager(); m != nil {
+		m.DisableAndClear(pqc.ReasonDisablePQC)
 	}
 
 	if reloadStun {
@@ -713,6 +720,7 @@ func resetInterfaceFunc() {
 	if err := wireguard.SetPeers(false); err != nil {
 		slog.Error("failed to set peers", err)
 	}
+	reapplyPQCAfterIfaceReset()
 	wireguard.SetRoutesFromCache()
 	// Closing the iface drops OS exit routes while CurrGw is still set.
 	// Put them back before DNS, so the apply sees full vs split correctly.
@@ -999,6 +1007,7 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 	ifaceRepaired := wireguard.EnsureNodeAddrs()
 	wireguard.ClearEndpointCachesForRemovedPeers(pullResponse.Peers)
 	_ = wireguard.SetPeers(pullResponse.ReplacePeers)
+	notifyPQCPeersUpdated()
 	if pullResponse.ClearAutoRelayThrottle {
 		clearAutoRelaySignalThrottle()
 	}
