@@ -265,10 +265,18 @@ func hostUpdateWithServerTimeout(server *config.Server, hu models.HostUpdate, ti
 	}
 	var token string
 	var err error
-	if timeout > 0 {
+	// Timed path (logout/disconnect): split auth vs PUT so a 5–10s publish
+	// shows which step stalled. Untimed path (check-in) stays quiet.
+	timed := timeout > 0
+	authStart := time.Now()
+	if timed {
 		token, err = auth.AuthenticateOnce(server, host, timeout)
 	} else {
 		token, err = auth.Authenticate(server, host)
+	}
+	if timed {
+		logger.Log(0, fmt.Sprintf("host update auth took %s (budget=%s err=%v)",
+			time.Since(authStart).Round(time.Millisecond), timeout, err != nil))
 	}
 	if err != nil {
 		return err
@@ -281,10 +289,15 @@ func hostUpdateWithServerTimeout(server *config.Server, hu models.HostUpdate, ti
 	auth.ApplyAPIHeaders(headers, token, host)
 	headers.Set(scope.HeaderTenantID, host.TenantID)
 	payload := buildHostUpdatePayload(hu)
-	if timeout > 0 {
+	putStart := time.Now()
+	if timed {
 		_, err = ncutils.SendRequestOnce(http.MethodPut, url, headers, payload, timeout)
 	} else {
 		_, err = ncutils.SendRequest(http.MethodPut, url, headers, payload)
+	}
+	if timed {
+		logger.Log(0, fmt.Sprintf("host update put took %s (budget=%s err=%v)",
+			time.Since(putStart).Round(time.Millisecond), timeout, err != nil))
 	}
 	if err != nil {
 		if denyErr := auth.AsMDMDenied(err); errors.Is(denyErr, auth.ErrMDMDenied) {
@@ -345,6 +358,9 @@ func publishNodeUpdate(node *config.Node, timeout time.Duration) error {
 	}
 	var err error
 	if timeout > 0 {
+		logger.Log(0, "network:", node.Network,
+			fmt.Sprintf("publishing node update (budget=%s connected=%v)",
+				timeout, node.Connected))
 		server := config.GetServer(config.CurrServer)
 		if server == nil {
 			err = errors.New("server config not found")
