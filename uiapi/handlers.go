@@ -390,7 +390,6 @@ func configureSession(w http.ResponseWriter, r *http.Request) {
 
 	_, prevUser, _ := sessionToken()
 	prevTenant := sessionTenantID()
-	reqTenantIn := req.TenantID
 	handoff := isSessionHandoff(prevUser, prevTenant, req.Username, req.TenantID)
 	// Classic Desktop / wake re-auth often omits tenant_id. Keep the session
 	// tenant so desired-state restore and device headers stay keyed correctly.
