@@ -377,10 +377,11 @@ func TestConfigureSessionRestoresDesiredConnections(t *testing.T) {
 	clearSessionForTest()
 	config.CurrServer = "api.example.com"
 	stubCompatibleServerConfig(t, "v1.8.0")
+	// CI cannot write the production desired_connections path (/etc/netclient).
+	tmp := t.TempDir()
+	config.SetDesiredConnectionsDirForTest(tmp)
+	t.Cleanup(func() { config.SetDesiredConnectionsDirForTest("") })
 	require.NoError(t, config.SetDesiredNetworks("alice", "tenant-a", []string{"net-a"}))
-	t.Cleanup(func() {
-		_ = config.ClearDesiredState("alice", "tenant-a")
-	})
 
 	restoredUser := ""
 	restoredTenant := ""
@@ -424,7 +425,9 @@ func TestConfigureSessionSkipsRestoreWhenDesiredEmpty(t *testing.T) {
 	clearSessionForTest()
 	config.CurrServer = "api.example.com"
 	stubCompatibleServerConfig(t, "v1.8.0")
-	_ = config.ClearDesiredState("alice", "tenant-b")
+	tmp := t.TempDir()
+	config.SetDesiredConnectionsDirForTest(tmp)
+	t.Cleanup(func() { config.SetDesiredConnectionsDirForTest("") })
 
 	restoreCalled := false
 	SetHandlers(HandlerDeps{
