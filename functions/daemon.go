@@ -488,6 +488,7 @@ func startGoRoutines(wg *sync.WaitGroup) context.CancelFunc {
 	wg.Add(1)
 	go Checkin(ctx, wg)
 	networking.InitialiseIfaceMetricsServer(ctx, wg)
+	fmt.Printf("[pqc] daemon starting PQC init\n")
 	initPQCManager(ctx)
 	wg.Add(1)
 	go watchPeerConnections(ctx, wg)

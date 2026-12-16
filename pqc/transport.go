@@ -13,7 +13,9 @@ import (
 
 const (
 	defaultPQTimeout = 10 * time.Second
-	identityReadWait = 3 * time.Second
+	// How long the metrics listener waits after writing the identity hint for a
+	// PQ magic prefix. Keep short so legacy endpoint probes are not delayed.
+	identityReadWait = 500 * time.Millisecond
 )
 
 // Conn is a metrics-TCP connection used for PQ framing after legacy identity write.
@@ -56,27 +58,18 @@ func DialMetrics(overlayIP net.IP, port int, expectedPeerWGPK, localWGPK string,
 }
 
 func readIdentityHint(br *bufio.Reader, expected string) (string, error) {
-	// Try reading a line first (compatible with future newline writers).
-	_ = expected
-	b, err := br.Peek(64)
-	if err != nil && err != bufio.ErrBufferFull && !errors.Is(err, io.EOF) {
-		// Fall through to Read
-	}
-	if len(b) > 0 {
-		s := string(b)
-		if strings.Contains(s, expected) {
-			// Consume exactly the pubkey bytes if present as prefix.
-			got := make([]byte, len(expected))
-			_, err := io.ReadFull(br, got)
-			if err != nil {
-				return "", err
-			}
-			return string(got), nil
+	// Legacy metrics server writes the WireGuard public key with no trailing
+	// newline. Do NOT Peek for more bytes than the key — that blocks until the
+	// deadline while the server is waiting for PQ magic, and both sides time out.
+	if expected != "" && expected != "PONG" {
+		got := make([]byte, len(expected))
+		if _, err := io.ReadFull(br, got); err != nil {
+			return "", err
 		}
+		return string(got), nil
 	}
 	line, err := br.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
-		// No newline: read available
 		rest, _ := io.ReadAll(io.LimitReader(br, 128))
 		line = string(rest)
 		if line == "" {
@@ -150,7 +143,9 @@ func ServeLegacyThenPQ(conn net.Conn, localWGPK string, idle time.Duration, hand
 		return
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(defaultPQTimeout))
-	_ = handle(conn, br)
+	if err := handle(conn, br); err != nil {
+		fmt.Printf("[pqc] ServeLegacyThenPQ handle err: %v\n", err)
+	}
 }
 
 // ReadFrameFrom reads a frame using a bufio.Reader already positioned at magic.

@@ -272,7 +272,6 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 	ifaceRepaired := wireguard.EnsureNodeAddrs()
 	wireguard.ClearEndpointCachesForRemovedPeers(peerUpdate.Peers)
 	_ = wireguard.SetPeers(peerUpdate.ReplacePeers)
-	notifyPQCPeersUpdated()
 	// Start auto-relay handshake grace as soon as peers hit the device — not
 	// after later setAutoRelayNodes / IGW / DNS work, which can add seconds.
 	if IsDesktopBuild() {
@@ -428,9 +427,17 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 	} else {
 		_ = sshserver.GetManager().Stop()
 	}
+	// Apply EnablePQC after UpdateHostFromServer so local config matches the
+	// peer update, then (re)start PQC and schedule negotiation.
+	fmt.Printf("[pqc] host peer update enable_pqc=%v local=%v peers=%d\n",
+		peerUpdate.Host.EnablePQC,
+		config.Netclient() != nil && config.Netclient().EnablePQC,
+		len(peerUpdate.Peers))
 	if peerUpdate.Host.EnablePQC {
 		initPQCManager(context.Background())
+		notifyPQCPeersUpdated()
 	} else if m := pqc.GetManager(); m != nil {
+		fmt.Printf("[pqc] disabling after peer update\n")
 		m.DisableAndClear(pqc.ReasonDisablePQC)
 	}
 
@@ -592,6 +599,14 @@ func HostUpdate(client mqtt.Client, msg mqtt.Message) {
 			if err := PublishHostUpdate(config.CurrServer, models.UpdateHost); err != nil {
 				slog.Error("could not publish host update", err.Error())
 			}
+		}
+		fmt.Printf("[pqc] host update enable_pqc=%v\n", hostUpdate.Host.EnablePQC)
+		if hostUpdate.Host.EnablePQC {
+			initPQCManager(context.Background())
+			notifyPQCPeersUpdated()
+		} else if m := pqc.GetManager(); m != nil {
+			fmt.Printf("[pqc] disabling after host update\n")
+			m.DisableAndClear(pqc.ReasonDisablePQC)
 		}
 		// Apply TcpProxyEnabled / TcpProxyListenPort without requiring a peer update.
 		// Listen-port-only changes reconcile the TCP server; mode flips recreate the WG iface in-process.
@@ -1007,7 +1022,6 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 	ifaceRepaired := wireguard.EnsureNodeAddrs()
 	wireguard.ClearEndpointCachesForRemovedPeers(pullResponse.Peers)
 	_ = wireguard.SetPeers(pullResponse.ReplacePeers)
-	notifyPQCPeersUpdated()
 	if pullResponse.ClearAutoRelayThrottle {
 		clearAutoRelaySignalThrottle()
 	}
@@ -1149,6 +1163,18 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 		}
 	} else {
 		_ = sshserver.GetManager().Stop()
+	}
+
+	fmt.Printf("[pqc] host pull enable_pqc=%v local=%v peers=%d\n",
+		pullResponse.Host.EnablePQC,
+		config.Netclient() != nil && config.Netclient().EnablePQC,
+		len(pullResponse.Peers))
+	if pullResponse.Host.EnablePQC {
+		initPQCManager(context.Background())
+		notifyPQCPeersUpdated()
+	} else if m := pqc.GetManager(); m != nil {
+		fmt.Printf("[pqc] disabling after host pull\n")
+		m.DisableAndClear(pqc.ReasonDisablePQC)
 	}
 
 	if reloadStun {

@@ -9,13 +9,14 @@ import (
 
 // ActualPeer describes a configured WireGuard peer relationship.
 type ActualPeer struct {
-	PublicKey     wgtypes.Key
-	OverlayIP     net.IP // assigned overlay address for PQ TCP (host/32 or /128)
-	AllowedIPs    []net.IPNet
-	Endpoint      *net.UDPAddr
-	Keepalive     *int // seconds; optional
+	PublicKey      wgtypes.Key
+	OverlayIP      net.IP // assigned overlay address for PQ TCP (host/32 or /128)
+	AllowedIPs     []net.IPNet
+	Endpoint       *net.UDPAddr
+	Keepalive      *int // seconds; optional
 	HasExternalPSK bool
-	Remove        bool
+	EnablePQC      bool // remote host opted into PQ negotiation
+	Remove         bool
 }
 
 // OverlayFromAllowedIPs picks the peer's own overlay host address from AllowedIPs.

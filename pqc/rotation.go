@@ -48,8 +48,9 @@ type PeerActivity struct {
 }
 
 // IsIdle reports whether the peer should defer rotation.
-// Metrics probes, keepalives and PQ exchanges should not be counted as app traffic
-// by the caller when populating LastAppRx/Tx.
+// Prefer app Rx/Tx when available. When those are unset (Phase 1 has no flow
+// counters wired), a fresh WireGuard handshake means the peer is online and
+// eligible — otherwise keepalive-only peers would never rotate.
 func IsIdle(act PeerActivity, idleAfter time.Duration) bool {
 	if act.Offline {
 		return true
@@ -62,7 +63,9 @@ func IsIdle(act PeerActivity, idleAfter time.Duration) bool {
 		latest = act.LastAppTx
 	}
 	if latest.IsZero() {
-		// No app traffic observed — treat as idle (do not rotate solely due to monitoring).
+		if !act.LastHandshake.IsZero() && time.Since(act.LastHandshake) <= 3*time.Minute {
+			return false
+		}
 		return true
 	}
 	return time.Since(latest) > idleAfter
