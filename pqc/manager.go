@@ -226,12 +226,41 @@ func (m *Manager) OnPeersUpdated() {
 	}
 	for _, key := range m.Store.SnapshotKeys() {
 		if _, ok := live[key.PeerPublicKey]; !ok {
-			slog.Info("[pqc] deleting stale peer state", "peer", shortKey(key.PeerPublicKey))
-			m.Store.Delete(key)
+			m.discardPeerPQ(key, ReasonDisablePQC)
 		}
 	}
 	fmt.Printf("[pqc] OnPeersUpdated done scheduled=%d\n", scheduled)
 	slog.Info("[pqc] OnPeersUpdated done", "scheduled", scheduled)
+}
+
+// discardPeerPQ clears in-memory PQ state and removes any installed WireGuard
+// PSK for a peer that is no longer eligible (enable_pqc off, removed, etc.).
+func (m *Manager) discardPeerPQ(key PeerKey, reason string) {
+	st, ok := m.Store.Get(key)
+	if !ok || st == nil {
+		return
+	}
+	hadPSK := st.InstalledPSK != nil || st.PendingPSK != nil || st.PreviousPSK != nil || st.VerifiedProtected
+	fmt.Printf("[pqc] discarding peer PQ state peer=%s reason=%s had_psk=%v status=%s\n",
+		shortKey(key.PeerPublicKey), reason, hadPSK, st.Status)
+	slog.Info("[pqc] discarding peer PQ state",
+		"peer", shortKey(key.PeerPublicKey),
+		"reason", reason,
+		"had_psk", hadPSK)
+	ClearForRecovery(st, reason)
+	if hadPSK && m.WG != nil {
+		if snap, err := m.WG.SnapshotPeer(key.PeerPublicKey); err == nil {
+			if err := m.WG.ResetPeerWithPSK(snap, nil); err != nil {
+				fmt.Printf("[pqc] clear WireGuard PSK FAILED peer=%s err=%v\n", shortKey(key.PeerPublicKey), err)
+				slog.Warn("[pqc] clear WireGuard PSK failed", "peer", shortKey(key.PeerPublicKey), "err", err)
+			} else {
+				fmt.Printf("[pqc] cleared WireGuard PSK peer=%s\n", shortKey(key.PeerPublicKey))
+			}
+		} else {
+			fmt.Printf("[pqc] snapshot for PSK clear FAILED peer=%s err=%v\n", shortKey(key.PeerPublicKey), err)
+		}
+	}
+	m.Store.Delete(key)
 }
 
 func shortKey(s string) string {
