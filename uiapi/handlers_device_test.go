@@ -377,6 +377,10 @@ func TestConfigureSessionRestoresDesiredConnections(t *testing.T) {
 	clearSessionForTest()
 	config.CurrServer = "api.example.com"
 	stubCompatibleServerConfig(t, "v1.8.0")
+	require.NoError(t, config.SetDesiredNetworks("alice", "tenant-a", []string{"net-a"}))
+	t.Cleanup(func() {
+		_ = config.ClearDesiredState("alice", "tenant-a")
+	})
 
 	restoredUser := ""
 	restoredTenant := ""
@@ -412,6 +416,36 @@ func TestConfigureSessionRestoresDesiredConnections(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		return restoredUser == "alice" && restoredTenant == "tenant-a" && getStatus() == Running
 	}, time.Second, 10*time.Millisecond)
+}
+
+func TestConfigureSessionSkipsRestoreWhenDesiredEmpty(t *testing.T) {
+	// SaaS Switch Tenant clears desired; PUT /session must not hold Restoring
+	// for the daemon reset when there is nothing to reconnect.
+	clearSessionForTest()
+	config.CurrServer = "api.example.com"
+	stubCompatibleServerConfig(t, "v1.8.0")
+	_ = config.ClearDesiredState("alice", "tenant-b")
+
+	restoreCalled := false
+	SetHandlers(HandlerDeps{
+		RegisterSession: func(server, username, authToken, password, tenantID string) error {
+			return nil
+		},
+		RestoreDesiredConnections: func(username, tenantID string) error {
+			restoreCalled = true
+			return nil
+		},
+	})
+
+	body := `{"username":"alice","auth_token":"tok","tenant_id":"tenant-b"}`
+	req := httptest.NewRequest(http.MethodPut, "/session", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	configureSession(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, Running, getStatus(),
+		"empty desired must skip Restoring so Switch Tenant is not blocked on daemon reset")
+	assert.False(t, restoreCalled, "noop restore path must not invoke restoreDesiredConnections")
 }
 
 func TestIsSessionHandoff(t *testing.T) {

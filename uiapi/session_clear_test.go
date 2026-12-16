@@ -170,3 +170,45 @@ func TestReleaseSessionDemoteServerClearsEnrollment(t *testing.T) {
 	assert.Empty(t, srv.Server)
 	assert.Empty(t, srv.TenantID)
 }
+
+func TestAdoptPreviouslyEnrolledDestinationDemotesForReregister(t *testing.T) {
+	// SaaS Switch Tenant: soft-clear demotes the source, then POST /server adopts
+	// a destination that was enrolled on an earlier visit. UpsertPartialServer
+	// preserves Server/TenantID; without the demote that configureServer now
+	// runs when enrolledBefore, PUT /session skips register and pull 401s.
+	t.Cleanup(func() {
+		config.Servers = make(map[string]config.Server)
+		config.CurrServer = ""
+	})
+
+	dest := "efa4b403-e92c-4309-9678-bf7ca43be5a8.app.staging.netmaker.io"
+	api := "api-efa4b403-e92c-4309-9678-bf7ca43be5a8.app.staging.netmaker.io:443"
+	config.Servers = map[string]config.Server{
+		dest: {
+			Name: dest,
+			ServerConfig: models.ServerConfig{
+				Server:   dest,
+				API:      api,
+				APIHost:  "api-efa4b403-e92c-4309-9678-bf7ca43be5a8.app.staging.netmaker.io",
+				TenantID: "efa4b403-e92c-4309-9678-bf7ca43be5a8",
+			},
+		},
+	}
+	require.True(t, config.IsRegisteredToServer(dest))
+
+	// Same steps configureServer takes after setting CurrServer.
+	// Disk write may fail outside the install dir; in-memory map is updated first.
+	_ = config.UpsertPartialServer(dest, api)
+	require.True(t, config.IsRegisteredToServer(dest),
+		"UpsertPartialServer must keep prior enrollment (bug precondition)")
+	config.CurrServer = dest
+	demoteCurrServerEnrollment()
+
+	assert.False(t, config.IsRegisteredToServer(dest),
+		"adopting a previously enrolled SaaS tenant must demote enrollment for re-register")
+	srv := config.GetServer(dest)
+	require.NotNil(t, srv)
+	assert.Equal(t, api, srv.API)
+	assert.Empty(t, srv.Server)
+	assert.Empty(t, srv.TenantID)
+}

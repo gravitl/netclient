@@ -26,6 +26,19 @@ var sessionRestoreGen atomic.Uint64
 // can stop between steps even while the HTTP session is still active.
 var sessionRestoreAbort atomic.Bool
 
+// sessionHasRestoreWork reports whether PUT /session should hold status=restoring
+// to reconnect prior networks/exit. Empty desired (common after SaaS Switch Tenant
+// clears state) must not block the GUI on the daemon in-process reset.
+func sessionHasRestoreWork(username, tenantID string) bool {
+	if len(config.GetDesiredNetworks(username, tenantID)) > 0 {
+		return true
+	}
+	if config.GetDesiredWantIGW(username, tenantID) || config.GetDesiredAutoExit(username, tenantID) {
+		return true
+	}
+	return strings.TrimSpace(config.GetDesiredEgressID(username, tenantID)) != ""
+}
+
 // beginSessionRestore marks a new async restore generation and returns its id.
 func beginSessionRestore() uint64 {
 	sessionRestoreAbort.Store(false)

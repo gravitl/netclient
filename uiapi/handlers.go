@@ -140,6 +140,14 @@ func configureServer(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(ErrorResponse{Message: err.Error()})
 		return
 	}
+	// SaaS Switch Tenant demotes the *source* CurrServer on soft-clear, but the
+	// destination may still be enrolled from a prior visit. UpsertPartialServer
+	// preserves that enrollment, so PUT /session would skip register and pull
+	// with a stale device JWT → unauthorized. Demote the destination so the
+	// next session always re-registers with the fresh tenant JWT.
+	if enrolledBefore {
+		demoteCurrServerEnrollment()
+	}
 	enrolledAfter := config.IsRegisteredToServer(domain)
 	var afterServer, afterTenant string
 	if existing := config.GetServer(domain); existing != nil {
@@ -490,20 +498,49 @@ func configureSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setSession(req.Username, req.AuthToken, req.TenantID, cfg)
-	// Return immediately so the GUI can show a registration transition.
-	// The daemon rebuild runs after this response is flushed, and reconnect
-	// waits for that rebuild so it does not race a half-torn interface.
-	setStatus(Restoring)
-	restoreGen := beginSessionRestore()
+	username, tenantID := req.Username, req.TenantID
 	resetting := registrationResetPending()
 	// "Setting up… / Registering this device" only for a real RegisterDevice
 	// enroll. Server-context rebuilds still reset the daemon but keep the
 	// normal restore UI (existing devices were wrongly labeled every login).
 	enrolling := resetting && registrationEnrollmentPending()
+	hasRestoreWork := sessionHasRestoreWork(username, tenantID)
+
+	// SaaS Switch Tenant / empty desired: nothing to reconnect. Do not hold
+	// status=restoring for the Windows daemon reset (5–7s) — GUI was showing
+	// Restoring even when restoreDesiredConnections is a no-op. Register already
+	// finished above; run the reset in the background.
+	if !hasRestoreWork {
+		SetRestorePhase("")
+		setStatus(Running)
+		slog.Debug("uiapi session configured (skip restore)",
+			"user", req.Username, "tenant", req.TenantID, "server", server,
+			"restore_pending", resetting, "enrolling", enrolling)
+		uiLog(0, fmt.Sprintf(
+			"uiapi: PUT /session skip restore (no desired networks/exit) user=%q tenant=%q enrolling=%v reset_pending=%v",
+			req.Username, req.TenantID, enrolling, resetting,
+		))
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		resetDone := applyRegistrationReset()
+		go func(resetDone <-chan struct{}) {
+			if resetDone != nil {
+				<-resetDone
+			}
+		}(resetDone)
+		return
+	}
+
+	// Return immediately so the GUI can show a registration/restore transition.
+	// The daemon rebuild runs after this response is flushed, and reconnect
+	// waits for that rebuild so it does not race a half-torn interface.
+	setStatus(Restoring)
+	restoreGen := beginSessionRestore()
 	if enrolling {
 		SetRestorePhase(RestorePhaseRegister)
 	}
-	username, tenantID := req.Username, req.TenantID
 	slog.Debug("uiapi session configured",
 		"user", req.Username, "tenant", req.TenantID, "server", server,
 		"restore_pending", resetting, "enrolling", enrolling)
