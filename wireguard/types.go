@@ -275,9 +275,21 @@ func RemoveEgressRoutes() {
 // does not wipe routes the way Linux does; never sweep while connected —
 // WG AllowedIPs also appear as forward routes).
 func ClearEgressOnSessionRelease() {
+	clearEgressForTeardown(false)
+}
+
+// ClearEgressOnDaemonShutdown clears site-egress before headless service stop
+// or in-process daemon reset closes the iface. Always orphan-sweeps on Windows:
+// Connected flags are often still true at shutdown, and peer routes go away
+// with the adapter Close that follows.
+func ClearEgressOnDaemonShutdown() {
+	clearEgressForTeardown(true)
+}
+
+func clearEgressForTeardown(forceOrphan bool) {
 	RemoveEgressRoutes()
 	SetEgressRoutesInCache(nil)
-	if !config.AnyNodeConnected() {
+	if forceOrphan || !config.AnyNodeConnected() {
 		removeOrphanEgressRoutes()
 	}
 }
