@@ -6,6 +6,7 @@ import (
 	"github.com/gravitl/netclient/config"
 	"github.com/gravitl/netmaker/models"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGetCurrServerNameDoesNotFallbackToSoleServer(t *testing.T) {
@@ -56,4 +57,18 @@ func TestCurrentServerAPIEmptyWhenCurrServerCleared(t *testing.T) {
 	assert.Empty(t, currentServerAPI(""))
 	assert.Empty(t, currentServerAPIHost(""))
 	assert.Empty(t, configuredServerAPI(""))
+}
+
+func TestClearLocalNetworkStateForServerChangeWipesNodes(t *testing.T) {
+	dir := t.TempDir()
+	SetConfigPathForTest(dir)
+	t.Cleanup(func() { SetConfigPathForTest("") })
+
+	config.UpdateNodeMap("saas-net", config.Node{
+		CommonNode: models.CommonNode{Network: "saas-net", Connected: true},
+	})
+	require.Equal(t, 1, len(config.GetNodes()))
+
+	clearLocalNetworkStateForServerChange("test")
+	assert.Empty(t, config.GetNodes(), "SaaS nodes must not survive CurrServer change")
 }

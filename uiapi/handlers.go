@@ -186,11 +186,13 @@ func respondConfigureServerError(w http.ResponseWriter, message string) {
 
 // releaseSessionForServerChange drops an active UI session so POST /server can
 // proceed when the Desktop login/settings UI is out of sync with the daemon.
-// Always clears desired reconnect state (even when already logged out): that
-// file is keyed by username+tenant only, so a leftover snapshot from the old
-// server would restore foreign networks on the next login.
+// Always clears desired reconnect state and local nodes/peers (even when already
+// logged out): desired is keyed by username+tenant only, and nodes.json is not
+// server-scoped — without this, SaaS→on-prem (or any CurrServer change) restores
+// foreign networks in the GUI.
 func releaseSessionForServerChange(reason string) error {
 	defer func() {
+		clearLocalNetworkStateForServerChange(reason)
 		if err := config.ClearAllDesiredConnections(); err != nil {
 			uiLog(1, "uiapi: failed to clear desired connections before", reason+":", err.Error())
 		} else {
@@ -213,6 +215,27 @@ func releaseSessionForServerChange(reason string) error {
 	}
 	setStatus(Idle)
 	return nil
+}
+
+// clearLocalNetworkStateForServerChange drops nodes/peers/tenant stamp so the
+// next login does not show networks from the previous CurrServer (matches CLI
+// SwitchServer). Safe when already empty.
+func clearLocalNetworkStateForServerChange(reason string) {
+	nodesBefore := len(config.GetNodes())
+	config.DeleteServerHostPeerCfg()
+	config.DeleteNodes()
+	config.DeleteClientNodes()
+	_ = config.ClearNetclientTenantID()
+	if err := config.WriteNodeConfig(); err != nil {
+		uiLog(1, "uiapi: failed to write nodes after", reason+":", err.Error())
+	}
+	if err := config.WriteNetclientConfig(); err != nil {
+		uiLog(1, "uiapi: failed to write host after", reason+":", err.Error())
+	}
+	uiLog(0, fmt.Sprintf(
+		"uiapi: cleared local networks before %s (nodes_before=%d)",
+		reason, nodesBefore,
+	))
 }
 
 // ForceLogout clears the Desktop UI session (JWT) so the app returns to login.
