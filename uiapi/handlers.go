@@ -498,6 +498,9 @@ func configureSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setSession(req.Username, req.AuthToken, req.TenantID, cfg)
+	// Session is configured: clear the logout latch even when restore is skipped
+	// (empty desired). Otherwise peer sync strips Connected after a manual Connect.
+	endSessionRelease()
 	username, tenantID := req.Username, req.TenantID
 	resetting := registrationResetPending()
 	// "Setting up… / Registering this device" only for a real RegisterDevice

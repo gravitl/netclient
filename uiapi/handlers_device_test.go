@@ -430,6 +430,7 @@ func TestConfigureSessionSkipsRestoreWhenDesiredEmpty(t *testing.T) {
 	t.Cleanup(func() { config.SetDesiredConnectionsDirForTest("") })
 
 	restoreCalled := false
+	endReleaseCalled := false
 	SetHandlers(HandlerDeps{
 		RegisterSession: func(server, username, authToken, password, tenantID string) error {
 			return nil
@@ -437,6 +438,9 @@ func TestConfigureSessionSkipsRestoreWhenDesiredEmpty(t *testing.T) {
 		RestoreDesiredConnections: func(username, tenantID string) error {
 			restoreCalled = true
 			return nil
+		},
+		EndSessionRelease: func() {
+			endReleaseCalled = true
 		},
 	})
 
@@ -449,6 +453,8 @@ func TestConfigureSessionSkipsRestoreWhenDesiredEmpty(t *testing.T) {
 	assert.Equal(t, Running, getStatus(),
 		"empty desired must skip Restoring so Switch Tenant is not blocked on daemon reset")
 	assert.False(t, restoreCalled, "noop restore path must not invoke restoreDesiredConnections")
+	assert.True(t, endReleaseCalled,
+		"skip-restore must still clear sessionReleased so Connect survives peer sync")
 }
 
 func TestIsSessionHandoff(t *testing.T) {
