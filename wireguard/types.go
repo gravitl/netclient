@@ -269,6 +269,19 @@ func RemoveEgressRoutes() {
 	cache.EgressRouteCache.Delete(key)
 }
 
+// ClearEgressOnSessionRelease clears site-egress for Desktop quit/logout.
+// Uses RemoveEgressRoutes as-is, drops the models cache, then on Windows
+// sweeps leftover non-default routes when nothing is connected (ApplyAddrs
+// does not wipe routes the way Linux does; never sweep while connected —
+// WG AllowedIPs also appear as forward routes).
+func ClearEgressOnSessionRelease() {
+	RemoveEgressRoutes()
+	SetEgressRoutesInCache(nil)
+	if !config.AnyNodeConnected() {
+		removeOrphanEgressRoutes()
+	}
+}
+
 // InvalidateEgressRouteCache clears iface-address egress entries so
 // SetEgressRoutes cannot no-op after ApplyAddrs wiped OS routes. Does not
 // touch models egress cache or internet-exit routes. Never reassigns the

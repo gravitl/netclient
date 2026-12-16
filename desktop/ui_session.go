@@ -462,6 +462,7 @@ func ReleaseSession(clearServer bool, unregisterHost bool) error {
 		}
 		_ = wireguard.SetPeers(true)
 		if disconnectErr != nil {
+			clearEgressOnSessionRelease()
 			clearDNSOnLogout()
 			// Still unregister on handoff so the next user is not stuck on a
 			// previous owner's host, even if one network failed to disconnect.
@@ -471,6 +472,10 @@ func ReleaseSession(clearServer bool, unregisterHost bool) error {
 			return disconnectErr
 		}
 	}
+	// Always clear site-egress OS routes on quit/logout. Windows ApplyAddrs
+	// does not wipe them (unlike Linux); cache-only remove can miss after
+	// InvalidateEgressRouteCache, leaving CIDRs installed after tray Quit.
+	clearEgressOnSessionRelease()
 	clearDNSOnLogout()
 	// Unregister after disconnect so local nodes still exist for teardown, and
 	// only on user/tenant handoff (not normal logout).
@@ -485,6 +490,12 @@ func ReleaseSession(clearServer bool, unregisterHost bool) error {
 	slog.Debug("release session done",
 		"unregister_host", unregisterHost, "local", connectDebugLocalNodes())
 	return nil
+}
+
+// clearEgressOnSessionRelease drops site-egress so Desktop quit cannot leave
+// Windows forwarding into the tunnel after disconnect.
+func clearEgressOnSessionRelease() {
+	wireguard.ClearEgressOnSessionRelease()
 }
 
 // clearDNSOnLogout removes Netmaker OS DNS (NRPT on Windows) and listeners.
