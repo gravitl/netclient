@@ -39,3 +39,19 @@ func TestReadNetclientConfig(t *testing.T) {
 	assert.NotEmpty(t, existing.HostPeers["foo1"], "foo1 exists after Decode")
 	assert.NotEmpty(t, existing.HostPeers["foo2"])
 }
+
+// Only the no-stamp path is exercised: clearing a real stamp persists to the
+// on-disk netclient config.
+func TestClearNetclientTenantIDNoStamp(t *testing.T) {
+	netclientCfgMutex.Lock()
+	prev := netclient.TenantID
+	netclient.TenantID = "  "
+	netclientCfgMutex.Unlock()
+	t.Cleanup(func() {
+		netclientCfgMutex.Lock()
+		netclient.TenantID = prev
+		netclientCfgMutex.Unlock()
+	})
+
+	assert.False(t, ClearNetclientTenantID())
+}

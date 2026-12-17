@@ -107,6 +107,16 @@ func configureServer(w http.ResponseWriter, r *http.Request) {
 	}
 	// Desktop may show Login while the daemon still has a JWT (logout/GUI desync).
 	// Release that session instead of forcing a manual logout dance.
+	enrolledBefore := config.IsRegisteredToServer(domain)
+	var beforeServer, beforeTenant string
+	if existing := config.GetServer(domain); existing != nil {
+		beforeServer = strings.TrimSpace(existing.Server)
+		beforeTenant = strings.TrimSpace(existing.TenantID)
+	}
+	uiLog(0, fmt.Sprintf(
+		"uiapi: POST /server adopting %s (was_enrolled=%v server=%q tenant=%q curr=%q)",
+		domain, enrolledBefore, beforeServer, beforeTenant, config.CurrServer,
+	))
 	if err := releaseSessionForServerChange("change server to " + domain); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(ErrorResponse{Message: err.Error()})
@@ -130,7 +140,24 @@ func configureServer(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(ErrorResponse{Message: err.Error()})
 		return
 	}
-	uiLog(0, fmt.Sprintf("uiapi: server set to %s (api %s)", domain, api))
+	// SaaS Switch Tenant demotes the *source* CurrServer on soft-clear, but the
+	// destination may still be enrolled from a prior visit. UpsertPartialServer
+	// preserves that enrollment, so PUT /session would skip register and pull
+	// with a stale device JWT → unauthorized. Demote the destination so the
+	// next session always re-registers with the fresh tenant JWT.
+	if enrolledBefore {
+		demoteCurrServerEnrollment()
+	}
+	enrolledAfter := config.IsRegisteredToServer(domain)
+	var afterServer, afterTenant string
+	if existing := config.GetServer(domain); existing != nil {
+		afterServer = strings.TrimSpace(existing.Server)
+		afterTenant = strings.TrimSpace(existing.TenantID)
+	}
+	uiLog(0, fmt.Sprintf(
+		"uiapi: server set to %s (api %s) enrolled_after=%v server=%q tenant=%q",
+		domain, api, enrolledAfter, afterServer, afterTenant,
+	))
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -167,11 +194,13 @@ func respondConfigureServerError(w http.ResponseWriter, message string) {
 
 // releaseSessionForServerChange drops an active UI session so POST /server can
 // proceed when the Desktop login/settings UI is out of sync with the daemon.
-// Always clears desired reconnect state (even when already logged out): that
-// file is keyed by username+tenant only, so a leftover snapshot from the old
-// server would restore foreign networks on the next login.
+// Always clears desired reconnect state and local nodes/peers (even when already
+// logged out): desired is keyed by username+tenant only, and nodes.json is not
+// server-scoped — without this, SaaS→on-prem (or any CurrServer change) restores
+// foreign networks in the GUI.
 func releaseSessionForServerChange(reason string) error {
 	defer func() {
+		clearLocalNetworkStateForServerChange(reason)
 		if err := config.ClearAllDesiredConnections(); err != nil {
 			uiLog(1, "uiapi: failed to clear desired connections before", reason+":", err.Error())
 		} else {
@@ -194,6 +223,27 @@ func releaseSessionForServerChange(reason string) error {
 	}
 	setStatus(Idle)
 	return nil
+}
+
+// clearLocalNetworkStateForServerChange drops nodes/peers/tenant stamp so the
+// next login does not show networks from the previous CurrServer (matches CLI
+// SwitchServer). Safe when already empty.
+func clearLocalNetworkStateForServerChange(reason string) {
+	nodesBefore := len(config.GetNodes())
+	config.DeleteServerHostPeerCfg()
+	config.DeleteNodes()
+	config.DeleteClientNodes()
+	_ = config.ClearNetclientTenantID()
+	if err := config.WriteNodeConfig(); err != nil {
+		uiLog(1, "uiapi: failed to write nodes after", reason+":", err.Error())
+	}
+	if err := config.WriteNetclientConfig(); err != nil {
+		uiLog(1, "uiapi: failed to write host after", reason+":", err.Error())
+	}
+	uiLog(0, fmt.Sprintf(
+		"uiapi: cleared local networks before %s (nodes_before=%d)",
+		reason, nodesBefore,
+	))
 }
 
 // ForceLogout clears the Desktop UI session (JWT) so the app returns to login.
@@ -279,9 +329,14 @@ func desiredNetworksForSession(username, tenantID string) []string {
 
 // currentServerAPI returns the API host:port from servers.json (Server.API).
 // Prefer servers.json; if missing for a self-hosted domain, return api.<server>.
+// Empty CurrServer (Settings clear) must not adopt the sole servers.json entry —
+// ResolveServer("") would otherwise leak MSP API and Desktop would re-bind.
 func currentServerAPI(server string) string {
 	if server == "" {
 		server = getCurrServerName()
+	}
+	if server == "" {
+		return ""
 	}
 	if api := configuredServerAPI(server); api != "" {
 		return api
@@ -298,6 +353,9 @@ func currentServerAPI(server string) string {
 func currentServerAPIHost(server string) string {
 	if server == "" {
 		server = getCurrServerName()
+	}
+	if server == "" {
+		return ""
 	}
 	srv := config.GetServer(server)
 	if srv == nil {
@@ -322,6 +380,9 @@ func currentServerAPIHost(server string) string {
 func configuredServerAPI(server string) string {
 	if server == "" {
 		server = getCurrServerName()
+	}
+	if server == "" {
+		return ""
 	}
 	if srv := config.GetServer(server); srv != nil && strings.TrimSpace(srv.API) != "" {
 		api := config.NormalizeServerAPI(srv.API)
@@ -360,23 +421,17 @@ func configureSession(w http.ResponseWriter, r *http.Request) {
 
 	_, prevUser, _ := sessionToken()
 	prevTenant := sessionTenantID()
-	reqTenantIn := req.TenantID
 	handoff := isSessionHandoff(prevUser, prevTenant, req.Username, req.TenantID)
 	// Classic Desktop / wake re-auth often omits tenant_id. Keep the session
 	// tenant so desired-state restore and device headers stay keyed correctly.
 	if !handoff && req.TenantID == "" && prevTenant != "" && prevUser == req.Username {
 		req.TenantID = prevTenant
 	}
-	slog.Debug("uiapi PUT /session begin",
-		"server", server,
-		"user", req.Username,
-		"prev_user", prevUser,
-		"tenant_in", reqTenantIn,
-		"prev_tenant", prevTenant,
-		"tenant_effective", req.TenantID,
-		"handoff", handoff,
-		"token_len", len(req.AuthToken),
-	)
+	uiLog(0, fmt.Sprintf(
+		"uiapi PUT /session begin server=%q user=%q tenant=%q prev_tenant=%q handoff=%v enrolled=%v token_len=%d",
+		server, req.Username, req.TenantID, prevTenant, handoff,
+		config.IsRegisteredToServer(server), len(req.AuthToken),
+	))
 
 	// Verify server version before registering the host so an old controller
 	// never receives a Desktop enrollment. Do this before handoff unregister:
@@ -443,20 +498,52 @@ func configureSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setSession(req.Username, req.AuthToken, req.TenantID, cfg)
-	// Return immediately so the GUI can show a registration transition.
-	// The daemon rebuild runs after this response is flushed, and reconnect
-	// waits for that rebuild so it does not race a half-torn interface.
-	setStatus(Restoring)
-	restoreGen := beginSessionRestore()
+	// Session is configured: clear the logout latch even when restore is skipped
+	// (empty desired). Otherwise peer sync strips Connected after a manual Connect.
+	endSessionRelease()
+	username, tenantID := req.Username, req.TenantID
 	resetting := registrationResetPending()
 	// "Setting up… / Registering this device" only for a real RegisterDevice
 	// enroll. Server-context rebuilds still reset the daemon but keep the
 	// normal restore UI (existing devices were wrongly labeled every login).
 	enrolling := resetting && registrationEnrollmentPending()
+	hasRestoreWork := sessionHasRestoreWork(username, tenantID)
+
+	// SaaS Switch Tenant / empty desired: nothing to reconnect. Do not hold
+	// status=restoring for the Windows daemon reset (5–7s) — GUI was showing
+	// Restoring even when restoreDesiredConnections is a no-op. Register already
+	// finished above; run the reset in the background.
+	if !hasRestoreWork {
+		SetRestorePhase("")
+		setStatus(Running)
+		slog.Debug("uiapi session configured (skip restore)",
+			"user", req.Username, "tenant", req.TenantID, "server", server,
+			"restore_pending", resetting, "enrolling", enrolling)
+		uiLog(0, fmt.Sprintf(
+			"uiapi: PUT /session skip restore (no desired networks/exit) user=%q tenant=%q enrolling=%v reset_pending=%v",
+			req.Username, req.TenantID, enrolling, resetting,
+		))
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		resetDone := applyRegistrationReset()
+		go func(resetDone <-chan struct{}) {
+			if resetDone != nil {
+				<-resetDone
+			}
+		}(resetDone)
+		return
+	}
+
+	// Return immediately so the GUI can show a registration/restore transition.
+	// The daemon rebuild runs after this response is flushed, and reconnect
+	// waits for that rebuild so it does not race a half-torn interface.
+	setStatus(Restoring)
+	restoreGen := beginSessionRestore()
 	if enrolling {
 		SetRestorePhase(RestorePhaseRegister)
 	}
-	username, tenantID := req.Username, req.TenantID
 	slog.Debug("uiapi session configured",
 		"user", req.Username, "tenant", req.TenantID, "server", server,
 		"restore_pending", resetting, "enrolling", enrolling)
@@ -480,7 +567,14 @@ func configureSession(w http.ResponseWriter, r *http.Request) {
 
 func releaseSession(w http.ResponseWriter, r *http.Request) {
 	clearToken := r.URL.Query().Get("clear_token") == "true"
-	slog.Debug("uiapi DELETE /session", "clear_token", clearToken)
+	// SaaS Switch Tenant soft-clear: demote CurrServer so the next PUT /session
+	// re-registers instead of skipping enroll and failing pull as unauthorized.
+	// MSP same-server tenant switches use leave+register and must not pass this.
+	demoteServer := r.URL.Query().Get("demote_server") == "true"
+	uiLog(0, fmt.Sprintf(
+		"uiapi DELETE /session clear_token=%v demote_server=%v curr=%q enrolled=%v",
+		clearToken, demoteServer, config.CurrServer, config.IsRegisteredToServer(config.CurrServer),
+	))
 	cancelSessionRestore()
 	setStatus(Closing)
 	// Logout tears down tunnels and clears the JWT when clear_token is set.
@@ -490,12 +584,55 @@ func releaseSession(w http.ResponseWriter, r *http.Request) {
 	if err := releaseSessionFn(false, false); err != nil {
 		slog.Warn("uiapi error releasing session", "error", err)
 	}
-	if err := clearSession(clearToken); err != nil {
-		slog.Warn("uiapi error clearing session", "error", err)
+	clearErr := clearSession(clearToken)
+	if clearErr != nil {
+		slog.Warn("uiapi error clearing session", "error", clearErr)
+	}
+	if demoteServer && clearToken && clearErr == nil {
+		demoteCurrServerEnrollment()
+	} else if demoteServer {
+		uiLog(0, fmt.Sprintf(
+			"uiapi: demote_server requested but skipped (clear_token=%v clear_err=%v)",
+			clearToken, clearErr != nil,
+		))
 	}
 	setStatus(Idle)
+	if clearErr != nil {
+		// A surviving session file would auto-login on next launch.
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(ErrorResponse{Message: clearErr.Error()})
+		return
+	}
 	slog.Debug("uiapi logout complete")
 	w.WriteHeader(http.StatusOK)
+}
+
+// demoteCurrServerEnrollment turns the current servers.json entry into a
+// Settings-style partial so IsRegisteredToServer is false until re-register.
+func demoteCurrServerEnrollment() {
+	server := config.CurrServer
+	if server == "" {
+		uiLog(0, "uiapi: demote_server skipped; CurrServer empty")
+		return
+	}
+	wasEnrolled := config.IsRegisteredToServer(server)
+	kept := config.DemoteServerToPartial(server)
+	if kept == "" {
+		uiLog(0, fmt.Sprintf("uiapi: demote_server skipped; no demotable entry for %q (was_enrolled=%v)", server, wasEnrolled))
+		return
+	}
+	config.CurrServer = kept
+	if err := config.SetCurrServerCtxInFile(kept); err != nil {
+		slog.Warn("uiapi: failed to persist server ctx after demote", "error", err)
+	}
+	if err := config.WriteServerConfig(); err != nil {
+		slog.Warn("uiapi: failed to write servers.json after demote", "error", err)
+		return
+	}
+	uiLog(0, fmt.Sprintf(
+		"uiapi: demoted CurrServer enrollment for tenant switch server=%q was_enrolled=%v now_enrolled=%v",
+		kept, wasEnrolled, config.IsRegisteredToServer(kept),
+	))
 }
 
 func listConnectionsHandler(w http.ResponseWriter, r *http.Request) {

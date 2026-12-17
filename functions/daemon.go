@@ -179,6 +179,10 @@ func closeRoutines(closers []context.CancelFunc, wg *sync.WaitGroup) {
 		Mqclient.Disconnect(250)
 	}
 	wg.Wait()
+	// Drop site-egress OS routes while the netmaker adapter still exists.
+	// Wiping EgressRouteCache alone (below) left Windows CIDRs installed after
+	// service stop / SIGHUP — same sticky-route issue as Desktop quit.
+	wireguard.ClearEgressOnDaemonShutdown()
 	// clear cache
 	auth.CleanJwtToken()
 	networking.ClearPeerInfoCache()
@@ -509,7 +513,8 @@ func startGoRoutines(wg *sync.WaitGroup) context.CancelFunc {
 	} else {
 		dns.GetDNSServerInstance().Stop()
 	}
-	if pullresp.Host.ManageSSH {
+	// Desktop/RAC builds never run the embedded SSH server (all OS).
+	if pullresp.Host.ManageSSH && !IsDesktopBuild() {
 		if err := sshserver.GetManager().Start(pullresp.AddressIdentityMap, pullresp.SshAuthorizedIdentities); err != nil {
 			slog.Error("[sshserver] failed to start", "error", err)
 		}

@@ -239,6 +239,54 @@ func RemoveRoutes(addrs []ifaceAddress) {
 	}
 }
 
+// removeOrphanEgressRoutes deletes leftover site-egress CIDRs on the netmaker
+// adapter when EgressRouteCache was already cleared. Windows ApplyAddrs only
+// syncs addresses and does not flush routes (Linux does), so quit/logout can
+// otherwise leave egress ranges installed.
+func removeOrphanEgressRoutes() {
+	luid, err := netmakerRouteLUID()
+	if err != nil {
+		return
+	}
+	rows, err := winipcfg.GetIPForwardTable2(windows.AF_UNSPEC)
+	if err != nil {
+		slog.Warn("failed to list routes for egress orphan sweep", "error", err)
+		return
+	}
+	for i := range rows {
+		if rows[i].InterfaceLUID != luid {
+			continue
+		}
+		dest := rows[i].DestinationPrefix.Prefix()
+		if !dest.IsValid() || isWindowsProtectedIfaceRoute(dest) {
+			continue
+		}
+		nextHop := rows[i].NextHop.Addr()
+		slog.Info("removing orphan egress route from interface",
+			"dst", dest.String(), "nexthop", nextHop.String())
+		if err := luid.DeleteRoute(dest, nextHop); err != nil && !windowsRouteGone(err) {
+			slog.Warn("failed to remove orphan egress route",
+				"dst", dest.String(), "error", err)
+		}
+	}
+}
+
+// isWindowsProtectedIfaceRoute reports destinations RemoveEgress must not
+// delete: internet-exit defaults / half-defaults owned by SetInternetGw.
+func isWindowsProtectedIfaceRoute(dest netip.Prefix) bool {
+	if !dest.IsValid() {
+		return true
+	}
+	switch dest.String() {
+	case IPv4Network, IPv6Network,
+		"0.0.0.0/1", "128.0.0.0/1",
+		"::/1", "8000::/1":
+		return true
+	default:
+		return false
+	}
+}
+
 // SetRoutes sets egress CIDRs on the netmaker interface.
 //
 // Single-network: on-link (nexthop unspecified), same as Linux without Src/Gw.

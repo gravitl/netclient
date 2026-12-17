@@ -289,6 +289,21 @@ func SyncTenantID(hostID uuid.UUID, tenantID string) bool {
 	return changed
 }
 
+// ClearNetclientTenantID clears the host tenant stamp under the config lock and
+// persists it. Returns true when a stamp was present and cleared.
+func ClearNetclientTenantID() bool {
+	netclientCfgMutex.Lock()
+	if strings.TrimSpace(netclient.TenantID) == "" {
+		netclientCfgMutex.Unlock()
+		return false
+	}
+	netclient.TenantID = ""
+	netclientCfgMutex.Unlock()
+	// WriteNetclientConfig takes the lock itself.
+	_ = WriteNetclientConfig()
+	return true
+}
+
 // DeleteServerHostPeerCfg - deletes the host peers for the server
 func DeleteServerHostPeerCfg() {
 	netclientCfgMutex.Lock()

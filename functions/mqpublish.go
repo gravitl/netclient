@@ -142,6 +142,13 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 			}
 			ip4, _, _ := holePunchWgPort(4, 0)
 			ip6, _, _ := holePunchWgPort(6, 0)
+			// A single failed probe must not look like a lost endpoint (it would
+			// clear it and HardRestart). Retry before accepting nil.
+			ip4 = reprobeIfLost(ctx, 4, ip4, config.HostPublicIP != nil)
+			ip6 = reprobeIfLost(ctx, 6, ip6, config.HostPublicIP6 != nil)
+			if ctx.Err() != nil {
+				return
+			}
 			if ip4 == nil && ip6 == nil {
 				continue
 			}
@@ -215,6 +222,35 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 	}
 }
 
+const (
+	ipReprobeAttempts = 3
+	ipReprobeDelay    = 2 * time.Second
+)
+
+// reprobeIfLost retries the public IP probe when it returned nil although an
+// address was previously known, so a transient probe failure is not treated as
+// the endpoint being lost. Returns the first non-nil result, else nil.
+func reprobeIfLost(ctx context.Context, proto int, ip net.IP, hadPrev bool) net.IP {
+	if ip != nil || !hadPrev {
+		return ip
+	}
+	for i := 1; i <= ipReprobeAttempts; i++ {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(ipReprobeDelay):
+		}
+		if wireguard.IGWRoutingActive() {
+			return nil
+		}
+		if retry, _, _ := holePunchWgPort(proto, 0); retry != nil {
+			logger.Log(0, fmt.Sprintf("ipv%d probe recovered on retry %d", proto, i))
+			return retry
+		}
+	}
+	return nil
+}
+
 // hostUpdateWithServer - used to send host updates to server via restful api.
 // timeout > 0 is a single attempt; logout and disconnect pass it so a dead
 // control-plane path cannot block the user on the default retry budget.
@@ -229,10 +265,18 @@ func hostUpdateWithServerTimeout(server *config.Server, hu models.HostUpdate, ti
 	}
 	var token string
 	var err error
-	if timeout > 0 {
+	// Timed path (logout/disconnect): split auth vs PUT so a 5–10s publish
+	// shows which step stalled. Untimed path (check-in) stays quiet.
+	timed := timeout > 0
+	authStart := time.Now()
+	if timed {
 		token, err = auth.AuthenticateOnce(server, host, timeout)
 	} else {
 		token, err = auth.Authenticate(server, host)
+	}
+	if timed {
+		logger.Log(0, fmt.Sprintf("host update auth took %s (budget=%s err=%v)",
+			time.Since(authStart).Round(time.Millisecond), timeout, err != nil))
 	}
 	if err != nil {
 		return err
@@ -245,10 +289,15 @@ func hostUpdateWithServerTimeout(server *config.Server, hu models.HostUpdate, ti
 	auth.ApplyAPIHeaders(headers, token, host)
 	headers.Set(scope.HeaderTenantID, host.TenantID)
 	payload := buildHostUpdatePayload(hu)
-	if timeout > 0 {
+	putStart := time.Now()
+	if timed {
 		_, err = ncutils.SendRequestOnce(http.MethodPut, url, headers, payload, timeout)
 	} else {
 		_, err = ncutils.SendRequest(http.MethodPut, url, headers, payload)
+	}
+	if timed {
+		logger.Log(0, fmt.Sprintf("host update put took %s (budget=%s err=%v)",
+			time.Since(putStart).Round(time.Millisecond), timeout, err != nil))
 	}
 	if err != nil {
 		if denyErr := auth.AsMDMDenied(err); errors.Is(denyErr, auth.ErrMDMDenied) {
@@ -309,6 +358,9 @@ func publishNodeUpdate(node *config.Node, timeout time.Duration) error {
 	}
 	var err error
 	if timeout > 0 {
+		logger.Log(0, "network:", node.Network,
+			fmt.Sprintf("publishing node update (budget=%s connected=%v)",
+				timeout, node.Connected))
 		server := config.GetServer(config.CurrServer)
 		if server == nil {
 			err = errors.New("server config not found")
