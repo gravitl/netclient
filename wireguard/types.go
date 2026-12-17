@@ -76,6 +76,29 @@ func NewNCIface(host *config.Config, nodes config.NodeMap) *NCIface {
 	return &netmaker
 }
 
+// EnsureConfigured creates the netmaker adapter when it is missing, then
+// applies addresses/MTU/device config. Connect used to Configure first; on
+// Windows a missing WireGuardNT device left Connected=true in the UI while
+// DNS/WFP failed with "address is not valid" / "device file does not exist".
+func EnsureConfigured() error {
+	nc := NewNCIface(config.Netclient(), config.GetNodes())
+	name := ncutils.GetInterfaceName()
+	if !IfaceExists(name) {
+		slog.Info("netmaker iface missing; creating before configure", "iface", name)
+		if err := nc.Create(); err != nil {
+			return err
+		}
+	}
+	if err := nc.Configure(); err != nil {
+		slog.Warn("configure iface failed; trying create", "error", err)
+		if err := nc.Create(); err != nil {
+			return err
+		}
+		return nc.Configure()
+	}
+	return nil
+}
+
 // EnsureNodeAddrs re-applies interface addresses when the live set does not
 // match connected nodes (missing or stale). NewNCIface only takes addresses
 // from connected nodes, so a startup where the node map is still empty (failed
@@ -103,8 +126,19 @@ func EnsureNodeAddrs() bool {
 	}
 	live, err := liveIfaceIPs()
 	if err != nil {
-		slog.Warn("could not read netmaker interface addresses", "error", err)
-		return false
+		// Missing adapter: Create+Configure so connect after reset does not
+		// leave Connected=true with no device (common on Windows first bring-up).
+		if len(want) == 0 {
+			return false
+		}
+		slog.Warn("could not read netmaker interface addresses; ensuring iface", "error", err)
+		logger.Log(0, fmt.Sprintf("netmaker interface missing with %d connected addr(s); creating", len(want)))
+		if err := EnsureConfigured(); err != nil {
+			slog.Error("failed to create/configure netmaker interface", "error", err)
+			return false
+		}
+		InvalidateEgressRouteCache()
+		return true
 	}
 	var missing []string
 	for _, ip := range want {
@@ -124,7 +158,7 @@ func EnsureNodeAddrs() bool {
 		return false
 	}
 	logger.Log(0, fmt.Sprintf("netmaker interface address sync missing=%v stale=%v; re-applying", missing, stale))
-	if err := NewNCIface(config.Netclient(), nodes).Configure(); err != nil {
+	if err := EnsureConfigured(); err != nil {
 		slog.Error("failed to re-apply netmaker interface addresses", "error", err)
 		return false
 	}

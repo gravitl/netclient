@@ -169,7 +169,13 @@ func (nc *NCIface) applyAddrsLUID() (winipcfg.LUID, error) {
 		}
 		return luid, nil
 	}
-	return nc.Iface.(*driver.Adapter).LUID(), nil
+	// Configure often runs on a fresh NCIface without Create — Iface is nil.
+	// Prefer the open adapter handle; otherwise resolve via the OS iface name
+	// so we return a clean error instead of panicking on a nil type assert.
+	if adapter, ok := nc.Iface.(*driver.Adapter); ok && adapter != nil {
+		return adapter.LUID(), nil
+	}
+	return netmakerRouteLUID()
 }
 
 // syncWindowsIfaceAddrs removes stale unicast addrs and adds missing ones without
