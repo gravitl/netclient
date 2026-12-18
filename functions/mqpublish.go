@@ -325,11 +325,7 @@ func peerHasDefaultRoute(p wgtypes.PeerConfig) bool {
 // hostPeerHasDefaultRoute reports a peer with 0.0.0.0/0 or ::/0 AllowedIPs —
 // the server-advertised internet gateway, even before CurrGwNmIP is set.
 func hostPeerHasDefaultRoute() bool {
-	nc := config.Netclient()
-	if nc == nil {
-		return false
-	}
-	for _, p := range nc.HostPeers {
+	for _, p := range config.HostPeersSnapshot() {
 		if peerHasDefaultRoute(p) {
 			return true
 		}
@@ -344,11 +340,7 @@ func stunMatchesHostPeerEndpoint(ip net.IP) bool {
 	if ip == nil || ip.IsUnspecified() {
 		return false
 	}
-	nc := config.Netclient()
-	if nc == nil {
-		return false
-	}
-	for _, p := range nc.HostPeers {
+	for _, p := range config.HostPeersSnapshot() {
 		if !peerHasDefaultRoute(p) {
 			continue
 		}

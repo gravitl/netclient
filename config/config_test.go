@@ -1,12 +1,35 @@
 package config
 
 import (
+	"net"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 	"gopkg.in/yaml.v3"
 )
+
+func TestHostPeersSnapshot(t *testing.T) {
+	prev := HostPeersSnapshot()
+	t.Cleanup(func() { UpdateHostPeers(prev) })
+
+	peers := []wgtypes.PeerConfig{{
+		AllowedIPs: []net.IPNet{{
+			IP:   net.ParseIP("10.0.0.0"),
+			Mask: net.CIDRMask(8, 32),
+		}},
+	}}
+	UpdateHostPeers(peers)
+	snap := HostPeersSnapshot()
+	assert.Len(t, snap, 1)
+	assert.Equal(t, "10.0.0.0/8", snap[0].AllowedIPs[0].String())
+
+	// Snapshot must not share the backing array with the live slice.
+	UpdateHostPeers(nil)
+	assert.Len(t, snap, 1, "snapshot unchanged after UpdateHostPeers(nil)")
+	assert.Nil(t, HostPeersSnapshot())
+}
 
 func TestReadNetclientConfig(t *testing.T) {
 	var err error

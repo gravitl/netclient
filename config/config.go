@@ -259,6 +259,20 @@ func UpdateHostPeers(peers []wgtypes.PeerConfig) {
 	netclient.HostPeers = peers
 }
 
+// HostPeersSnapshot returns a shallow copy of HostPeers under netclientCfgMutex.
+// Prefer this over Netclient().HostPeers when iterating from another goroutine —
+// UpdateHostPeers replaces the slice while the mutex is held.
+func HostPeersSnapshot() []wgtypes.PeerConfig {
+	netclientCfgMutex.RLock()
+	defer netclientCfgMutex.RUnlock()
+	if len(netclient.HostPeers) == 0 {
+		return nil
+	}
+	out := make([]wgtypes.PeerConfig, len(netclient.HostPeers))
+	copy(out, netclient.HostPeers)
+	return out
+}
+
 func SetNetclientServerContext(id uuid.UUID, tenantID string) {
 	netclientCfgMutex.Lock()
 	defer netclientCfgMutex.Unlock()
