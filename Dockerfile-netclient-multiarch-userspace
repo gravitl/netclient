@@ -3,9 +3,7 @@ WORKDIR /app
 COPY . .
 RUN GOOS=linux CGO_ENABLED=0 /usr/local/go/bin/go build -ldflags="-w -s" -o netclient-app .
 
-# Use this version until this issue is resolved.
-# https://github.com/NetworkConfiguration/openresolv/issues/45
-FROM alpine:3.23.3
+FROM alpine:3.25.0
 
 WORKDIR /root/
 
