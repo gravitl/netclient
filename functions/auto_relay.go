@@ -337,6 +337,7 @@ func runAutoRelayPeerScan(ctx context.Context) {
 	peerInfo, err := networking.GetPeerInfo()
 	if err != nil {
 		slog.Error("failed to get peer info", "error", err)
+		HandleHostTenantAuthFailure(err)
 		return
 	}
 	devicePeerMap, err := wireguard.GetPeersFromDevice(ncutils.GetInterfaceName())
