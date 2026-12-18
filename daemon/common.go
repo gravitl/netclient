@@ -56,10 +56,18 @@ func BeginInProcessReset() {
 	resetBusy.Add(1)
 }
 
-// EndInProcessReset clears one BeginInProcessReset.
+// EndInProcessReset clears one BeginInProcessReset. Unmatched Ends are a
+// no-op: never go negative and never Store(0), which could wipe a concurrent
+// BeginInProcessReset that landed between Add(-1) and the clamp.
 func EndInProcessReset() {
-	if resetBusy.Add(-1) < 0 {
-		resetBusy.Store(0)
+	for {
+		n := resetBusy.Load()
+		if n <= 0 {
+			return
+		}
+		if resetBusy.CompareAndSwap(n, n-1) {
+			return
+		}
 	}
 }
 
