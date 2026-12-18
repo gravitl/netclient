@@ -76,6 +76,40 @@ func NewNCIface(host *config.Config, nodes config.NodeMap) *NCIface {
 	return &netmaker
 }
 
+// EnsureConfigured creates the netmaker adapter when it is missing, then
+// applies addresses/MTU/device config. Connect used to Configure first; on
+// Windows a missing WireGuardNT device left Connected=true in the UI while
+// DNS/WFP failed with "address is not valid" / "device file does not exist".
+//
+// Never Create as a blanket Configure fallback: on Linux Create deletes and
+// re-adds the link, so a transient Configure failure must not tear down a
+// live adapter.
+func EnsureConfigured() error {
+	nc := NewNCIface(config.Netclient(), config.GetNodes())
+	name := ncutils.GetInterfaceName()
+	if !IfaceExists(name) {
+		slog.Info("netmaker iface missing; creating before configure", "iface", name)
+		if err := nc.Create(); err != nil {
+			return err
+		}
+	}
+	if err := nc.Configure(); err != nil {
+		// Race: iface vanished between the check and Configure — then create.
+		if !IfaceExists(name) {
+			slog.Warn("configure failed and iface missing; creating", "error", err)
+			if createErr := nc.Create(); createErr != nil {
+				return fmt.Errorf("configure netmaker iface: %w (create: %v)", err, createErr)
+			}
+			if cfgErr := nc.Configure(); cfgErr != nil {
+				return fmt.Errorf("configure netmaker iface after create: %w", cfgErr)
+			}
+			return nil
+		}
+		return fmt.Errorf("configure netmaker iface: %w", err)
+	}
+	return nil
+}
+
 // EnsureNodeAddrs re-applies interface addresses when the live set does not
 // match connected nodes (missing or stale). NewNCIface only takes addresses
 // from connected nodes, so a startup where the node map is still empty (failed
@@ -103,8 +137,25 @@ func EnsureNodeAddrs() bool {
 	}
 	live, err := liveIfaceIPs()
 	if err != nil {
-		slog.Warn("could not read netmaker interface addresses", "error", err)
-		return false
+		if len(want) == 0 {
+			return false
+		}
+		// Transient iface.Addrs() failures while the adapter exists must not
+		// report repaired — MQ treats that as forceIGW and flaps exit routes.
+		if IfaceExists(ncutils.GetInterfaceName()) {
+			slog.Warn("could not read netmaker interface addresses", "error", err)
+			return false
+		}
+		// Missing adapter: Create+Configure so connect after reset does not
+		// leave Connected=true with no device (common on Windows first bring-up).
+		slog.Warn("could not read netmaker interface addresses; ensuring iface", "error", err)
+		logger.Log(0, fmt.Sprintf("netmaker interface missing with %d connected addr(s); creating", len(want)))
+		if err := EnsureConfigured(); err != nil {
+			slog.Error("failed to create/configure netmaker interface", "error", err)
+			return false
+		}
+		InvalidateEgressRouteCache()
+		return true
 	}
 	var missing []string
 	for _, ip := range want {
@@ -124,7 +175,7 @@ func EnsureNodeAddrs() bool {
 		return false
 	}
 	logger.Log(0, fmt.Sprintf("netmaker interface address sync missing=%v stale=%v; re-applying", missing, stale))
-	if err := NewNCIface(config.Netclient(), nodes).Configure(); err != nil {
+	if err := EnsureConfigured(); err != nil {
 		slog.Error("failed to re-apply netmaker interface addresses", "error", err)
 		return false
 	}

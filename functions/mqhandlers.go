@@ -161,6 +161,17 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 		return
 	}
 	serverName := parseServerFromTopic(msg.Topic())
+	// Desktop only: after Switch Tenant / POST /server, CurrServer is already the
+	// destination while the old MQTT session may still deliver until in-process
+	// reset. Applying that node map resurrects previous-tenant networks in the GUI.
+	// Headless may still process multi-server peer topics; do not gate it here.
+	if IsDesktopBuild() {
+		if curr := config.CurrServer; curr != "" && serverName != curr {
+			slog.Info("skipping peer update for non-current server",
+				"server", serverName, "curr", curr)
+			return
+		}
+	}
 	server := config.GetServer(serverName)
 	if server == nil {
 		slog.Error("server not found in config", "server", serverName)

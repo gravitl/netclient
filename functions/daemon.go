@@ -126,9 +126,14 @@ func Daemon() {
 			return
 		case <-reset:
 			slog.Debug("daemon received RESET (SIGHUP)")
+			// SIGHUP is not queued via RequestInProcessReset — mark busy here so
+			// Connect waits instead of racing closeRoutines.Close.
+			daemon.BeginInProcessReset()
 			cancel = resetDaemonInProcess(cancel, &wg)
+			daemon.EndInProcessReset()
 		case done := <-inProcessReset:
 			logger.Log(0, "daemon in-process reset")
+			// Busy was begun in RequestInProcessReset (covers enqueue→run gap).
 			cancel = resetDaemonInProcess(cancel, &wg)
 			if done != nil {
 				close(done)

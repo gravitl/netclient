@@ -20,7 +20,7 @@ import (
 func logElapsed(label string) func() {
 	start := time.Now()
 	return func() {
-		logger.Log(0, fmt.Sprintf("%s took %s", label, time.Since(start).Round(time.Millisecond)))
+		slog.Debug(label+" took", "duration", time.Since(start).Round(time.Millisecond).String())
 	}
 }
 
@@ -156,15 +156,10 @@ func waitForReconnectHostPullTimeout(networks []string, wantIGW bool, timeout ti
 // applyReconnectInProcess brings the live iface and exit routes up without a
 // daemon SIGHUP (hole-punch + iface recreate is what delayed internet after login).
 func applyReconnectInProcess(pull models.HostPull, wantIGW bool) error {
-	nc := wireguard.NewNCIface(config.Netclient(), config.GetNodes())
-	if err := nc.Configure(); err != nil {
-		slog.Warn("configure iface after reconnect failed; trying create", "error", err)
-		if err := nc.Create(); err != nil {
-			return err
-		}
-		if err := nc.Configure(); err != nil {
-			return err
-		}
+	// Create before Configure when the adapter is gone (Windows first connect /
+	// post-reset). Configure-first left Connected=true with no device.
+	if err := wireguard.EnsureConfigured(); err != nil {
+		return err
 	}
 	// ApplyAddrs wiped OS egress; force the next SetEgressRoutes/SetRoutesFromCache
 	// to reinstall instead of early-returning on a stale iface-address cache.
