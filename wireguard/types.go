@@ -80,6 +80,10 @@ func NewNCIface(host *config.Config, nodes config.NodeMap) *NCIface {
 // applies addresses/MTU/device config. Connect used to Configure first; on
 // Windows a missing WireGuardNT device left Connected=true in the UI while
 // DNS/WFP failed with "address is not valid" / "device file does not exist".
+//
+// Never Create as a blanket Configure fallback: on Linux Create deletes and
+// re-adds the link, so a transient Configure failure must not tear down a
+// live adapter.
 func EnsureConfigured() error {
 	nc := NewNCIface(config.Netclient(), config.GetNodes())
 	name := ncutils.GetInterfaceName()
@@ -90,11 +94,18 @@ func EnsureConfigured() error {
 		}
 	}
 	if err := nc.Configure(); err != nil {
-		slog.Warn("configure iface failed; trying create", "error", err)
-		if err := nc.Create(); err != nil {
-			return err
+		// Race: iface vanished between the check and Configure — then create.
+		if !IfaceExists(name) {
+			slog.Warn("configure failed and iface missing; creating", "error", err)
+			if createErr := nc.Create(); createErr != nil {
+				return fmt.Errorf("configure netmaker iface: %w (create: %v)", err, createErr)
+			}
+			if cfgErr := nc.Configure(); cfgErr != nil {
+				return fmt.Errorf("configure netmaker iface after create: %w", cfgErr)
+			}
+			return nil
 		}
-		return nc.Configure()
+		return fmt.Errorf("configure netmaker iface: %w", err)
 	}
 	return nil
 }
@@ -126,11 +137,17 @@ func EnsureNodeAddrs() bool {
 	}
 	live, err := liveIfaceIPs()
 	if err != nil {
-		// Missing adapter: Create+Configure so connect after reset does not
-		// leave Connected=true with no device (common on Windows first bring-up).
 		if len(want) == 0 {
 			return false
 		}
+		// Transient iface.Addrs() failures while the adapter exists must not
+		// report repaired — MQ treats that as forceIGW and flaps exit routes.
+		if IfaceExists(ncutils.GetInterfaceName()) {
+			slog.Warn("could not read netmaker interface addresses", "error", err)
+			return false
+		}
+		// Missing adapter: Create+Configure so connect after reset does not
+		// leave Connected=true with no device (common on Windows first bring-up).
 		slog.Warn("could not read netmaker interface addresses; ensuring iface", "error", err)
 		logger.Log(0, fmt.Sprintf("netmaker interface missing with %d connected addr(s); creating", len(want)))
 		if err := EnsureConfigured(); err != nil {
