@@ -177,9 +177,11 @@ func shouldApplyExitAfterReconnect(pull models.HostPull, pullErr error) bool {
 // While sessionReleased is latched (Desktop logout / Switch Tenant teardown),
 // skip SetNodes entirely — FilterPreserved alone cannot stop an old peer map
 // from replacing a freshly cleared nodes.json. Headless leaves SuppressNodeSync
-// nil, so this path never runs there.
+// nil, so this path never runs there. Gate on the hook alone (not IsDesktopBuild)
+// so unit tests can exercise it without -tags desktop; production desktop always
+// sets the hook in desktop/hooks.go init.
 func PreserveConnectionsAfterSync(nodes []models.Node) {
-	if IsDesktopBuild() && GUI.SuppressNodeSync != nil && GUI.SuppressNodeSync() {
+	if GUI.SuppressNodeSync != nil && GUI.SuppressNodeSync() {
 		slog.Info("skipping node sync; session release in progress",
 			"server_in", debugServerNodeSummary(nodes),
 			"local", debugLocalNodeSummary())
