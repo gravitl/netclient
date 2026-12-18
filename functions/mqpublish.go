@@ -170,8 +170,13 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 			ipv4Changed := false
 			ipv6Changed := false
 			ipv6PrefixChanged := false
-			prevIP4 := config.HostPublicIP
-			prevIP6 := config.HostPublicIP6
+			prevIP4 := cloneIP(config.HostPublicIP)
+			prevIP6 := cloneIP(config.HostPublicIP6)
+			var prevEp4, prevEp6 net.IP
+			if nc := config.Netclient(); nc != nil {
+				prevEp4 = cloneIP(nc.EndpointIP)
+				prevEp6 = cloneIP(nc.EndpointIPv6)
+			}
 			if ip4 != nil && ip4.To4() != nil && !ip4.IsUnspecified() && !config.HostPublicIP.Equal(ip4) {
 				slog.Debug("IP CHECKIN 1", "ipv4", ip4, "HostPublicIP", config.HostPublicIP)
 				config.HostPublicIP = ip4
@@ -196,6 +201,13 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 			if !ipv4Changed && !ipv6Changed {
 				continue
 			}
+			// Do not publish if exit became wanted after adopt — otherwise the
+			// server learns the exit's public IP as this host's endpoint.
+			if shouldSkipPublicIPDetection() {
+				restorePublicIPProbe(prevIP4, prevIP6, prevEp4, prevEp6)
+				logger.Log(0, "discarding public IP change; exit wanted or routing active before publish")
+				continue
+			}
 			// Always publish endpoint updates. HardRestart only for underlay
 			// network changes: IPv4 change, or IPv6 /64 prefix change. Same-/64
 			// IPv6 flips are privacy/temporary address rotation — publish only.
@@ -205,6 +217,7 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 				// Tenant/auth dead: ForceLogout (Desktop) and do not HardRestart —
 				// restart loops with empty wg while publish keeps failing.
 				if HandleHostTenantAuthFailure(updErr) {
+					restorePublicIPProbe(prevIP4, prevIP6, prevEp4, prevEp6)
 					continue
 				}
 			}
@@ -220,11 +233,12 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 				}
 			}
 			if ipv4Changed || ipv6PrefixChanged {
-				// Exit intent can appear after adopt; never HardRestart for a
-				// STUN flip while exit is wanted or routes are up.
+				// Exit intent can appear after publish; never HardRestart for a
+				// STUN flip while exit is wanted. Roll back local endpoint state
+				// (server may already have the publish — next healthy check-in
+				// republishes underlay once exit is cleared).
 				if shouldSkipPublicIPDetection() {
-					config.HostPublicIP = prevIP4
-					config.HostPublicIP6 = prevIP6
+					restorePublicIPProbe(prevIP4, prevIP6, prevEp4, prevEp6)
 					continue
 				}
 				logger.Log(0, "restarting netclient due to network change...")
@@ -247,6 +261,39 @@ const (
 	ipReprobeAttempts = 3
 	ipReprobeDelay    = 2 * time.Second
 )
+
+func cloneIP(ip net.IP) net.IP {
+	if ip == nil {
+		return nil
+	}
+	return append(net.IP(nil), ip...)
+}
+
+// restorePublicIPProbe rolls back HostPublicIP and EndpointIP after an aborted
+// STUN adopt (exit wanted mid-path, or tenant/auth failure after UpdateHostSettings).
+func restorePublicIPProbe(prevIP4, prevIP6, prevEp4, prevEp6 net.IP) {
+	config.HostPublicIP = prevIP4
+	config.HostPublicIP6 = prevIP6
+	nc := config.Netclient()
+	if nc == nil {
+		return
+	}
+	epChanged := !ipEqualOrBothNil(nc.EndpointIP, prevEp4) || !ipEqualOrBothNil(nc.EndpointIPv6, prevEp6)
+	nc.EndpointIP = prevEp4
+	nc.EndpointIPv6 = prevEp6
+	if epChanged {
+		if err := config.WriteNetclientConfig(); err != nil {
+			slog.Warn("failed to persist endpoint rollback after aborted IP probe", "error", err)
+		}
+	}
+}
+
+func ipEqualOrBothNil(a, b net.IP) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	return a.Equal(b)
+}
 
 // shouldSkipPublicIPDetection suppresses STUN while exit routing is installed,
 // Desktop still wants an exit (CurrGw may be empty after HardRestart), or the
