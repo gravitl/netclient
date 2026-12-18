@@ -26,6 +26,7 @@ import (
 	"github.com/gravitl/netmaker/scope"
 	"github.com/gravitl/netmaker/utils"
 	"golang.org/x/exp/slog"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // buildHostUpdatePayload returns the payload to JSON-encode for either the
@@ -310,6 +311,17 @@ func shouldSkipPublicIPDetection() bool {
 	return isRelayedOnSingleNetwork()
 }
 
+// peerHasDefaultRoute reports 0.0.0.0/0 or ::/0 in the peer's AllowedIPs.
+func peerHasDefaultRoute(p wgtypes.PeerConfig) bool {
+	for _, aip := range p.AllowedIPs {
+		ones, bits := aip.Mask.Size()
+		if ones == 0 && (bits == 32 || bits == 128) {
+			return true
+		}
+	}
+	return false
+}
+
 // hostPeerHasDefaultRoute reports a peer with 0.0.0.0/0 or ::/0 AllowedIPs —
 // the server-advertised internet gateway, even before CurrGwNmIP is set.
 func hostPeerHasDefaultRoute() bool {
@@ -318,18 +330,16 @@ func hostPeerHasDefaultRoute() bool {
 		return false
 	}
 	for _, p := range nc.HostPeers {
-		for _, aip := range p.AllowedIPs {
-			ones, bits := aip.Mask.Size()
-			if ones == 0 && (bits == 32 || bits == 128) {
-				return true
-			}
+		if peerHasDefaultRoute(p) {
+			return true
 		}
 	}
 	return false
 }
 
-// stunMatchesHostPeerEndpoint is true when STUN returned a peer's underlay
-// endpoint (typically the exit node's public IP).
+// stunMatchesHostPeerEndpoint is true when STUN returned an internet-exit
+// peer's underlay endpoint. Ordinary peers behind the same NAT can share the
+// host's public IP; matching those would discard a valid STUN result.
 func stunMatchesHostPeerEndpoint(ip net.IP) bool {
 	if ip == nil || ip.IsUnspecified() {
 		return false
@@ -339,6 +349,9 @@ func stunMatchesHostPeerEndpoint(ip net.IP) bool {
 		return false
 	}
 	for _, p := range nc.HostPeers {
+		if !peerHasDefaultRoute(p) {
+			continue
+		}
 		if p.Endpoint == nil || p.Endpoint.IP == nil {
 			continue
 		}
