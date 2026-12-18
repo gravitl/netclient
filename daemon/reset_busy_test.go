@@ -31,6 +31,26 @@ func TestWaitInProcessResetIdle(t *testing.T) {
 	assert.False(t, InProcessResetBusy())
 }
 
+func TestEndInProcessResetUnmatchedDoesNotWipeBegin(t *testing.T) {
+	for InProcessResetBusy() {
+		EndInProcessReset()
+	}
+	require.False(t, InProcessResetBusy())
+
+	// Extra Ends must not clear a later Begin (old Store(0) clamp could).
+	EndInProcessReset()
+	EndInProcessReset()
+	BeginInProcessReset()
+	assert.True(t, InProcessResetBusy())
+	assert.Equal(t, int32(1), resetBusy.Load())
+
+	EndInProcessReset()
+	assert.False(t, InProcessResetBusy())
+	EndInProcessReset() // unmatched after zero
+	assert.False(t, InProcessResetBusy())
+	assert.Equal(t, int32(0), resetBusy.Load())
+}
+
 func TestRequestInProcessResetMarksBusyUntilDone(t *testing.T) {
 	for InProcessResetBusy() {
 		EndInProcessReset()
