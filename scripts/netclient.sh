@@ -62,6 +62,9 @@ if [ $? -ne 0 ]; then
     exit 1
 fi
 
+resolvconf -a control < /etc/resolv.conf
+resolvconf -u
+
 # Run daemon directly as the foreground process
 echo "[netclient] starting netclient daemon"
 exec /root/netclient daemon $VERBOSITY_CMD
