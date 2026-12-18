@@ -43,6 +43,15 @@ func init() {
 
 func printBuildInfo(long bool) {
 	fmt.Printf("version:\t%s\n", config.Version)
+	if config.GetBuildRevision() != "" {
+		fmt.Printf("build_revision:\t%s\n", config.GetBuildRevision())
+	}
+	if config.GetGitCommit() != "" {
+		fmt.Printf("git_commit:\t%s\n", config.GetGitCommit())
+	}
+	if config.GetBuildDate() != "" {
+		fmt.Printf("build_date:\t%s\n", config.GetBuildDate())
+	}
 	fmt.Printf("profile:\t%s\n", functions.BuildProfile)
 	fmt.Printf("desktop:\t%v\n", functions.IsDesktopBuild())
 	fmt.Printf("os/arch:\t%s/%s\n", runtime.GOOS, runtime.GOARCH)
@@ -53,7 +62,10 @@ func printBuildInfo(long bool) {
 	}
 	fmt.Printf("go:\t\t%s\n", info.GoVersion)
 
-	rev := setting(info, "vcs.revision")
+	rev := config.GetGitCommit()
+	if rev == "" {
+		rev = setting(info, "vcs.revision")
+	}
 	if rev != "" {
 		short := rev
 		if len(short) > 12 {

@@ -6,29 +6,148 @@ on:
       tag:
         description: 'docker tag'
         required: true
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+        description: 'Primary docker tag (mutable product tag or single publish tag)'
+      revision_tag:
+        type: string
+        required: false
+        default: ''
+        description: 'Immutable revision tag (e.g. v1.8.0-r2)'
+      commit_sha:
+        type: string
+        required: false
+        default: ''
+        description: 'Full git commit SHA for metadata and commit-specific image tag'
+      version:
+        type: string
+        required: false
+        default: ''
+        description: 'Product version injected into the binary and OCI labels'
+      revision:
+        type: string
+        required: false
+        default: ''
+        description: 'Client build revision (e.g. r2)'
+      build_date:
+        type: string
+        required: false
+        default: ''
+        description: 'UTC RFC3339 build timestamp'
+      immutable_only:
+        type: boolean
+        required: false
+        default: false
+        description: 'When true with revision_tag, push only revision and commit tags'
+      also_latest:
+        type: boolean
+        required: false
+        default: false
+        description: 'Also tag gravitl/netclient:latest (manual publishes only)'
+    outputs:
+      digest:
+        description: 'Image index digest'
+        value: ${{ jobs.docker.outputs.digest }}
 
 jobs:
-
   docker:
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
+      - name: Set tag
+        id: meta
+        run: |
+          if [[ -n "${{ inputs.tag }}" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+
+          REVISION_TAG="${{ inputs.revision_tag }}"
+          COMMIT_SHA="${{ inputs.commit_sha }}"
+          IMMUTABLE_ONLY="${{ inputs.immutable_only }}"
+          ALSO_LATEST="${{ inputs.also_latest }}"
+          # Manual workflow_dispatch historically always tagged :latest.
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -z "${REVISION_TAG}" ]]; then
+            ALSO_LATEST="true"
+          fi
+          SHORT_SHA=""
+          if [[ -n "${COMMIT_SHA}" ]]; then
+            SHORT_SHA="${COMMIT_SHA:0:12}"
+          fi
+
+          TAGS=""
+          if [[ "${IMMUTABLE_ONLY}" == "true" && -n "${REVISION_TAG}" ]]; then
+            TAGS="gravitl/netclient:${REVISION_TAG}"
+            if [[ -n "${SHORT_SHA}" ]]; then
+              TAGS+=$'\n'"gravitl/netclient:${TAG}-${SHORT_SHA}"
+            fi
+          else
+            TAGS="gravitl/netclient:${TAG}"
+            if [[ -n "${REVISION_TAG}" ]]; then
+              TAGS+=$'\n'"gravitl/netclient:${REVISION_TAG}"
+            fi
+            if [[ -n "${SHORT_SHA}" && -n "${REVISION_TAG}" ]]; then
+              TAGS+=$'\n'"gravitl/netclient:${TAG}-${SHORT_SHA}"
+            fi
+            if [[ "${ALSO_LATEST}" == "true" ]]; then
+              TAGS+=$'\n'"gravitl/netclient:latest"
+            fi
+          fi
+
+          {
+            echo "tags<<EOF"
+            echo "${TAGS}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          BUILD_DATE="${{ inputs.build_date }}"
+          if [[ -z "${BUILD_DATE}" ]]; then
+            BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          fi
+          echo "BUILD_DATE=${BUILD_DATE}" >> "$GITHUB_ENV"
+          echo "COMMIT_SHA=${COMMIT_SHA}" >> "$GITHUB_ENV"
+          echo "VERSION=${{ inputs.version }}" >> "$GITHUB_ENV"
+          echo "REVISION=${{ inputs.revision }}" >> "$GITHUB_ENV"
+
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit_sha != '' && inputs.commit_sha || github.sha }}
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+
       - name: Login to DockerHub
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64, linux/arm64, linux/arm/v7
           push: true
-          tags: gravitl/${{ github.repository }}:${{ github.event.inputs.tag}}, gravitl/${{ github.repository }}:latest
+          tags: ${{ steps.meta.outputs.tags }}
           build-args: |
-            version=${{ env.TAG }}
+            version=${{ env.VERSION }}
+            revision=${{ env.REVISION }}
+            commit=${{ env.COMMIT_SHA }}
+            build_date=${{ env.BUILD_DATE }}
+          labels: |
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ env.COMMIT_SHA }}
+            org.opencontainers.image.created=${{ env.BUILD_DATE }}
+            org.opencontainers.image.source=https://github.com/gravitl/netclient
+            netclient.build.revision=${{ env.REVISION }}

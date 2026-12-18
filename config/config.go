@@ -73,8 +73,14 @@ func (i InitType) String() string {
 var (
 	netclientCfgMutex sync.RWMutex
 	netclient         Config // netclient contains the netclient config
-	// Version - default version string
+	// Version - default product version string
 	Version = "dev"
+	// BuildRevision - independent client build revision (e.g. r2); empty for unpatched builds
+	BuildRevision = ""
+	// GitCommit - full git commit SHA for this build
+	GitCommit = ""
+	// BuildDate - UTC build timestamp
+	BuildDate = ""
 	// FwClose - firewall manager shutdown func
 	FwClose func() = func() {}
 	// WgPublicListenPort - host's wireguard public listen port
@@ -324,6 +330,36 @@ func RemoveServerHostPeerCfg() {
 // SetVersion - sets version for use by other packages
 func SetVersion(ver string) {
 	Version = ver
+}
+
+// SetBuildRevision - sets client build revision (e.g. r2)
+func SetBuildRevision(v string) {
+	BuildRevision = v
+}
+
+// GetBuildRevision - client build revision
+func GetBuildRevision() string {
+	return BuildRevision
+}
+
+// SetGitCommit - sets full git commit SHA for this build
+func SetGitCommit(v string) {
+	GitCommit = v
+}
+
+// GetGitCommit - full git commit SHA for this build
+func GetGitCommit() string {
+	return GitCommit
+}
+
+// SetBuildDate - sets UTC build timestamp
+func SetBuildDate(v string) {
+	BuildDate = v
+}
+
+// GetBuildDate - UTC build timestamp
+func GetBuildDate() string {
+	return BuildDate
 }
 
 // ReadNetclientConfig reads the host configuration file and returns it as an instance.

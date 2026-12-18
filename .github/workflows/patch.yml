@@ -1,3 +1,6 @@
+# Deprecated: prefer "Netclient Patch Release" (netclient-patch-release.yml)
+# which adds immutable revision tags, staged image promotion, build metadata,
+# and release-note updates without bumping the product version.
 name: Patch Netclient
 
 on:

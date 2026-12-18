@@ -4,6 +4,13 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref (branch, tag, or SHA) to test'
+        type: string
+        required: false
+        default: ''
 
 jobs:
   linux-headless:
@@ -11,6 +18,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
@@ -27,6 +36,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
@@ -40,6 +51,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
       - name: Setup Go
         uses: actions/setup-go@v7
         with:

@@ -10,10 +10,18 @@ import (
 	"github.com/gravitl/netclient/config"
 )
 
-// TODO: use -ldflags to set the right version at build time
-var version = "v1.8.0"
+// Product version and optional build metadata (injected via -ldflags for patches).
+var (
+	version       = "v1.8.0"
+	buildRevision = ""
+	gitCommit     = ""
+	buildDate     = ""
+)
 
 func main() {
 	config.SetVersion(version)
+	config.SetBuildRevision(buildRevision)
+	config.SetGitCommit(gitCommit)
+	config.SetBuildDate(buildDate)
 	cmd.Execute()
 }

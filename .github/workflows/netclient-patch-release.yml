@@ -1,0 +1,407 @@
+# Independent netclient patch release.
+# Keeps product version unchanged, publishes immutable revision tags,
+# replaces GitHub release assets / fileserver packages for auto-update,
+# then promotes mutable product image tags.
+name: Netclient Patch Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Product release version (e.g. v1.8.0)'
+        required: true
+        type: string
+      ref:
+        description: 'Release branch or commit (default: release-<version>)'
+        required: false
+        type: string
+        default: ''
+      patch_summary:
+        description: 'Public patch summary for release notes (markdown bullets)'
+        required: true
+        type: string
+      references:
+        description: 'Optional public advisory/issue references'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Validate and compute next revision without publishing'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: netclient-patch-${{ inputs.version }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      revision: ${{ steps.resolve.outputs.revision }}
+      revision_num: ${{ steps.resolve.outputs.revision_num }}
+      revision_tag: ${{ steps.resolve.outputs.revision_tag }}
+      commit: ${{ steps.resolve.outputs.commit }}
+      short_sha: ${{ steps.resolve.outputs.short_sha }}
+      release_branch: ${{ steps.resolve.outputs.release_branch }}
+      build_date: ${{ steps.resolve.outputs.build_date }}
+      ldflags: ${{ steps.resolve.outputs.ldflags }}
+      dry_run: ${{ steps.resolve.outputs.dry_run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve revision metadata
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_REF: ${{ inputs.ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          SCRIPT=".github/workflows/scripts/netclient-patch.sh"
+          chmod +x "${SCRIPT}"
+
+          VERSION="$("${SCRIPT}" normalize-version "${INPUT_VERSION}")"
+          RELEASE_BRANCH="release-${VERSION}"
+          REF="${INPUT_REF}"
+          if [[ -z "${REF}" ]]; then
+            REF="${RELEASE_BRANCH}"
+          fi
+
+          git fetch origin --tags --force
+          git fetch origin "${RELEASE_BRANCH}" || true
+
+          COMMIT="$("${SCRIPT}" resolve-commit "${REF}")"
+          "${SCRIPT}" assert-product-tag "${VERSION}"
+          "${SCRIPT}" assert-on-release-branch "${VERSION}" "${COMMIT}"
+
+          REVISION="$("${SCRIPT}" next-revision "${VERSION}")"
+          REVISION_TAG="${VERSION}-${REVISION}"
+          "${SCRIPT}" assert-revision-tag-absent "${REVISION_TAG}"
+          REVISION_NUM="$("${SCRIPT}" revision-number "${REVISION}")"
+
+          SHORT_SHA="${COMMIT:0:12}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="$("${SCRIPT}" ldflags "${VERSION}" "${REVISION}" "${COMMIT}" "${BUILD_DATE}")"
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "revision=${REVISION}" >> "$GITHUB_OUTPUT"
+          echo "revision_num=${REVISION_NUM}" >> "$GITHUB_OUTPUT"
+          echo "revision_tag=${REVISION_TAG}" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "release_branch=${RELEASE_BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          echo "ldflags=${LDFLAGS}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Netclient patch prepare"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Product version | ${VERSION} |"
+            echo "| Next revision | ${REVISION} |"
+            echo "| Git tag | ${REVISION_TAG} |"
+            echo "| Commit | ${COMMIT} |"
+            echo "| Release branch | ${RELEASE_BRANCH} |"
+            echo "| Dry run | ${DRY_RUN} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    needs: prepare
+    if: needs.prepare.outputs.dry_run != 'true'
+    uses: ./.github/workflows/test.yml
+    with:
+      ref: ${{ needs.prepare.outputs.commit }}
+
+  publish-immutable:
+    needs: [prepare, test]
+    if: needs.prepare.outputs.dry_run != 'true'
+    uses: ./.github/workflows/publish-netclient-docker.yml
+    with:
+      tag: ${{ needs.prepare.outputs.version }}
+      revision_tag: ${{ needs.prepare.outputs.revision_tag }}
+      commit_sha: ${{ needs.prepare.outputs.commit }}
+      version: ${{ needs.prepare.outputs.version }}
+      revision: ${{ needs.prepare.outputs.revision }}
+      build_date: ${{ needs.prepare.outputs.build_date }}
+      immutable_only: true
+    secrets: inherit
+
+  verify:
+    needs: [prepare, publish-immutable]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.verify.outputs.digest }}
+      prev_digest: ${{ steps.prev.outputs.prev_digest }}
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to DockerHub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Capture previous mutable digest
+        id: prev
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          PREV="$(docker buildx imagetools inspect "gravitl/netclient:${VERSION}" --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+          echo "prev_digest=${PREV}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify immutable image
+        id: verify
+        env:
+          REVISION_TAG: ${{ needs.prepare.outputs.revision_tag }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          EXPECT: ${{ needs.publish-immutable.outputs.digest }}
+        run: |
+          set -euo pipefail
+          IMAGE="gravitl/netclient:${REVISION_TAG}"
+          DIGEST="$(docker buildx imagetools inspect "${IMAGE}" --format '{{.Manifest.Digest}}')"
+          if [[ -n "${EXPECT}" && "${DIGEST}" != "${EXPECT}" ]]; then
+            echo "ERROR: digest mismatch: got ${DIGEST}, expected ${EXPECT}" >&2
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Verified ${IMAGE} @ ${DIGEST}"
+
+  binaries:
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Cross compile headless binaries
+        env:
+          LDFLAGS: ${{ needs.prepare.outputs.ldflags }}
+        run: |
+          set -euo pipefail
+          go mod tidy
+          mkdir -p builds
+          # Headless only. Desktop GUI daemons are built by Netmaker-Desktop.
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o builds/netclient-darwin-amd64
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o builds/netclient-darwin-arm64
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o builds/netclient-linux-amd64
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o builds/netclient-linux-arm64
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=5 go build -ldflags="${LDFLAGS}" -o builds/netclient-linux-armv5
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 go build -ldflags="${LDFLAGS}" -o builds/netclient-linux-armv6
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -ldflags="${LDFLAGS}" -o builds/netclient-linux-armv7
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=mips GOMIPS=hardfloat go build -ldflags="${LDFLAGS}" -o builds/netclient-linux-mips-hardfloat
+          CGO_ENABLED=0 GOOS=linux GOARCH=mips GOMIPS=softfloat go build -ldflags="${LDFLAGS}" -o builds/netclient-linux-mips-softfloat
+          CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=hardfloat go build -ldflags="${LDFLAGS}" -o builds/netclient-linux-mipsle-hardfloat
+          CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -ldflags="${LDFLAGS}" -o builds/netclient-linux-mipsle-softfloat
+
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o builds/netclient-windows-amd64.exe
+          ls -lh builds/
+
+      - name: Replace GitHub release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Auto-update downloads from releases/download/<product-version>/...
+          # so assets on the product release must be replaced (not a new release).
+          assets_urls=$(gh api "repos/${{ github.repository }}/releases/tags/${VERSION}" --jq '.assets[].url')
+          for url in ${assets_urls}; do
+            curl -sS -X DELETE -H "Authorization: token ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "${url}"
+          done
+
+          release_id=$(gh api "repos/${{ github.repository }}/releases/tags/${VERSION}" --jq '.id')
+          cd builds
+          for file in *; do
+            echo "Uploading ${file}"
+            curl -sS -H "Authorization: token ${GH_TOKEN}" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary @"${file}" \
+              "https://uploads.github.com/repos/${{ github.repository }}/releases/${release_id}/assets?name=${file}" \
+              >/dev/null
+          done
+
+      - name: Install SSH key
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          echo "${SSH_PRIVATE_KEY}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -H fileserver.clustercat.com >> ~/.ssh/known_hosts
+
+      - name: Upload binaries to fileserver
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          UPLOAD_PATH="/var/www/files/releases/download/${VERSION}"
+          ssh root@fileserver.clustercat.com "mkdir -p ${UPLOAD_PATH}"
+          cd builds
+          for file in *; do
+            scp "${file}" "root@fileserver.clustercat.com:${UPLOAD_PATH}/"
+          done
+
+  packages:
+    needs: [prepare, binaries]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup SSH
+        run: |
+          mkdir -p ~/.ssh/
+          echo "$SSH_KEY" > ~/.ssh/id_devops
+          chmod 600 ~/.ssh/id_devops
+          cat >>~/.ssh/config <<END
+          Host *.clustercat.com
+            User root
+            IdentityFile ~/.ssh/id_devops
+            StrictHostKeyChecking no
+          END
+        env:
+          SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: set package version
+        run: |
+          VERSION=$(echo ${{ needs.prepare.outputs.version }} | tr -cd '[:digit:].')
+          echo "VERSION=${VERSION}" >> $GITHUB_ENV
+          echo "REVISION=${{ needs.prepare.outputs.revision_num }}" >> $GITHUB_ENV
+
+      - name: Rebuild apt/rpm packages
+        run: |
+          ssh fileserver.clustercat.com "cd packages; ./apt_builder.sh; ./rpm_builder.sh"
+        env:
+          LC_VERSION: ${{ env.VERSION }}
+          LC_REVISION: ${{ env.REVISION }}
+
+  tag-and-promote:
+    needs: [prepare, verify, binaries, packages]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout workflow ref
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to DockerHub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create immutable git revision tag
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          REVISION_TAG: ${{ needs.prepare.outputs.revision_tag }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          set -euo pipefail
+          git fetch origin --tags --force
+          git fetch origin "${COMMIT}"
+          if git rev-parse --verify "refs/tags/${REVISION_TAG}" >/dev/null 2>&1; then
+            EXISTING="$(git rev-parse "refs/tags/${REVISION_TAG}^{commit}")"
+            if [[ "${EXISTING}" != "${COMMIT}" ]]; then
+              echo "ERROR: tag ${REVISION_TAG} exists at ${EXISTING}, expected ${COMMIT}" >&2
+              exit 1
+            fi
+            echo "Git tag ${REVISION_TAG} already points at ${COMMIT}"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "${REVISION_TAG}" "${COMMIT}" -m "Netclient patch ${VERSION} ${REVISION}"
+            git push origin "refs/tags/${REVISION_TAG}"
+          fi
+
+      - name: Promote mutable product image tag by digest
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DIGEST: ${{ needs.verify.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            -t "gravitl/netclient:${VERSION}" \
+            "gravitl/netclient@${DIGEST}"
+          NEW="$(docker buildx imagetools inspect "gravitl/netclient:${VERSION}" --format '{{.Manifest.Digest}}')"
+          if [[ "${NEW}" != "${DIGEST}" ]]; then
+            echo "ERROR: mutable promote digest mismatch" >&2
+            exit 1
+          fi
+
+      - name: Append GitHub release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          REVISION_TAG: ${{ needs.prepare.outputs.revision_tag }}
+          DIGEST: ${{ needs.verify.outputs.digest }}
+          PATCH_SUMMARY: ${{ inputs.patch_summary }}
+          REFERENCES: ${{ inputs.references }}
+        run: |
+          set -euo pipefail
+          chmod +x .github/workflows/scripts/netclient-patch.sh
+          .github/workflows/scripts/netclient-patch.sh append-release-notes \
+            "${VERSION}" \
+            "${REVISION}" \
+            "${COMMIT}" \
+            "${REVISION_TAG}" \
+            "${REVISION_TAG}" \
+            "${DIGEST}" \
+            "${PATCH_SUMMARY}" \
+            "${REFERENCES}"
+
+      - name: Workflow summary
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          REVISION_TAG: ${{ needs.prepare.outputs.revision_tag }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          DIGEST: ${{ needs.verify.outputs.digest }}
+          PREV: ${{ needs.verify.outputs.prev_digest }}
+        run: |
+          {
+            echo "## Netclient patch release complete"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Product version | ${VERSION} |"
+            echo "| Netclient revision | ${REVISION} |"
+            echo "| Source tag | ${REVISION_TAG} |"
+            echo "| Source commit | ${COMMIT} |"
+            echo "| Image | gravitl/netclient:${REVISION_TAG} |"
+            echo "| Digest | ${DIGEST} |"
+            echo "| Previous mutable digest | ${PREV} |"
+            echo "| Mutable tag | gravitl/netclient:${VERSION} |"
+          } >> "$GITHUB_STEP_SUMMARY"

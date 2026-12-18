@@ -24,6 +24,15 @@ var versionCmd = &cobra.Command{
 		if long {
 			info, _ := debug.ReadBuildInfo()
 			pretty.Println(info.Settings)
+			if config.GetBuildRevision() != "" {
+				fmt.Printf("build_revision:\t%s\n", config.GetBuildRevision())
+			}
+			if config.GetGitCommit() != "" {
+				fmt.Printf("git_commit:\t%s\n", config.GetGitCommit())
+			}
+			if config.GetBuildDate() != "" {
+				fmt.Printf("build_date:\t%s\n", config.GetBuildDate())
+			}
 		}
 		fmt.Println(config.Version)
 	},
