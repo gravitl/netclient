@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/gravitl/netclient/config"
 	"golang.org/x/exp/slog"
@@ -33,6 +35,9 @@ func IsDaemonProcess() bool {
 var (
 	inProcessResetMu sync.Mutex
 	inProcessResetFn func(done chan struct{})
+	// resetBusy counts queued + in-flight in-process resets. Connect must wait
+	// until this is 0 so closeRoutines cannot Close() an adapter Connect just created.
+	resetBusy atomic.Int32
 )
 
 // SetInProcessReset registers the function the daemon uses to rebuild its
@@ -42,6 +47,43 @@ func SetInProcessReset(fn func(done chan struct{})) {
 	inProcessResetMu.Lock()
 	inProcessResetFn = fn
 	inProcessResetMu.Unlock()
+}
+
+// BeginInProcessReset marks a reset as busy (queued or running). Pair with
+// EndInProcessReset when the rebuild finishes. SIGHUP uses this around
+// resetDaemonInProcess; RequestInProcessReset uses it from enqueue until done.
+func BeginInProcessReset() {
+	resetBusy.Add(1)
+}
+
+// EndInProcessReset clears one BeginInProcessReset.
+func EndInProcessReset() {
+	if resetBusy.Add(-1) < 0 {
+		resetBusy.Store(0)
+	}
+}
+
+// InProcessResetBusy reports whether a daemon rebuild is queued or running.
+func InProcessResetBusy() bool {
+	return resetBusy.Load() > 0
+}
+
+// WaitInProcessResetIdle blocks until no in-process reset is queued/running,
+// or until timeout. Used by Connect so enroll reset cannot tear down the iface.
+func WaitInProcessResetIdle(timeout time.Duration) error {
+	if !InProcessResetBusy() {
+		return nil
+	}
+	slog.Info("waiting for daemon in-process reset before continuing",
+		"timeout", timeout.String())
+	deadline := time.Now().Add(timeout)
+	for InProcessResetBusy() {
+		if time.Now().After(deadline) {
+			return errors.New("timed out waiting for daemon reset")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return nil
 }
 
 // RequestInProcessReset asks the daemon to rebuild in place and reports when
@@ -54,8 +96,17 @@ func RequestInProcessReset() <-chan struct{} {
 		return nil
 	}
 	done := make(chan struct{})
+	// Busy from enqueue until the daemon closes done after resetDaemonInProcess,
+	// covering the gap before the daemon loop picks up the request.
+	BeginInProcessReset()
 	fn(done)
-	return done
+	out := make(chan struct{})
+	go func() {
+		<-done
+		EndInProcessReset()
+		close(out)
+	}()
+	return out
 }
 
 // Install - Calls the correct function to install the netclient as a daemon service on the given operating system.
