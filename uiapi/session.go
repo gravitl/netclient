@@ -2,6 +2,9 @@ package uiapi
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -22,6 +25,19 @@ var sessionRestoreGen atomic.Uint64
 // sessionRestoreAbort is set on logout/handoff so restoreDesiredConnections
 // can stop between steps even while the HTTP session is still active.
 var sessionRestoreAbort atomic.Bool
+
+// sessionHasRestoreWork reports whether PUT /session should hold status=restoring
+// to reconnect prior networks/exit. Empty desired (common after SaaS Switch Tenant
+// clears state) must not block the GUI on the daemon in-process reset.
+func sessionHasRestoreWork(username, tenantID string) bool {
+	if len(config.GetDesiredNetworks(username, tenantID)) > 0 {
+		return true
+	}
+	if config.GetDesiredWantIGW(username, tenantID) || config.GetDesiredAutoExit(username, tenantID) {
+		return true
+	}
+	return strings.TrimSpace(config.GetDesiredEgressID(username, tenantID)) != ""
+}
 
 // beginSessionRestore marks a new async restore generation and returns its id.
 func beginSessionRestore() uint64 {
@@ -199,8 +215,23 @@ func loadSession() {
 	if stored, ok := loadLegacyUserSession(); ok {
 		migrateLegacyServer(stored.PendingServer)
 		applyPersistedUserSession(stored)
-		_ = saveUserSession()
+		persistMigratedLegacySession()
 		return
+	}
+}
+
+// persistMigratedLegacySession saves the in-memory session to .uisession.json
+// and then drops the legacy ctx.json so a later logout (which deletes
+// .uisession.json) cannot resurrect the stale session. ctx.json is removed only
+// after the save succeeds; otherwise it is the sole copy and the migration is
+// retried on the next load.
+func persistMigratedLegacySession() {
+	if err := saveUserSession(); err != nil {
+		slog.Warn("uiapi legacy session migration failed; keeping ctx.json", "error", err)
+		return
+	}
+	if err := os.Remove(legacySessionPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("uiapi could not remove migrated legacy ctx.json", "error", err)
 	}
 }
 
@@ -288,7 +319,11 @@ func saveUserSession() error {
 	}
 	session.mu.RUnlock()
 	if stored.Username == "" && stored.AuthToken == "" {
-		return os.Remove(userSessionPath())
+		// Nothing to persist; a missing file is already the desired state.
+		if err := os.Remove(userSessionPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
 	}
 	data, err := json.Marshal(stored)
 	if err != nil {
@@ -298,6 +333,19 @@ func saveUserSession() error {
 		return err
 	}
 	return os.WriteFile(userSessionPath(), data, 0600)
+}
+
+// removeSessionFiles deletes the persisted session and the legacy session files
+// (ctx.json and .uisession.json), which migrateLegacyConfig/loadSession would
+// otherwise re-import on next load. Missing files are not an error.
+func removeSessionFiles() error {
+	var errs []error
+	for _, path := range []string{legacySessionPath(), legacyUISessionPath(), userSessionPath()} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("remove %s: %w", path, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func clearSession(clearToken bool) error {
@@ -314,10 +362,17 @@ func clearSession(clearToken bool) error {
 	session.notice = SessionNotice{}
 	session.mu.Unlock()
 	if clearToken {
-		return os.Remove(userSessionPath())
+		// UI logout must not leave a stale host tenant stamp from the previous
+		// user/session; desktop register/device headers read Netclient.TenantID.
+		clearLocalHostTenantStamp()
+		return removeSessionFiles()
 	}
 	// App quit / disconnect-only: keep JWT so Desktop can restore the session.
 	return saveUserSession()
+}
+
+func clearLocalHostTenantStamp() {
+	config.ClearNetclientTenantID()
 }
 
 // EnsureSessionLoaded reads the persisted desktop session into memory.

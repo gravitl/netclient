@@ -1,14 +1,12 @@
 package dns
 
 import (
-	"fmt"
 	"log/slog"
 	"reflect"
 	"sync"
 	"time"
 
 	"github.com/gravitl/netclient/config"
-	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/models"
 )
 
@@ -31,7 +29,7 @@ var (
 func logElapsed(label string) func() {
 	start := time.Now()
 	return func() {
-		logger.Log(0, fmt.Sprintf("%s took %s", label, time.Since(start).Round(time.Millisecond)))
+		slog.Debug(label+" took", "duration", time.Since(start).Round(time.Millisecond).String())
 	}
 }
 

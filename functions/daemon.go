@@ -126,9 +126,14 @@ func Daemon() {
 			return
 		case <-reset:
 			slog.Debug("daemon received RESET (SIGHUP)")
+			// SIGHUP is not queued via RequestInProcessReset — mark busy here so
+			// Connect waits instead of racing closeRoutines.Close.
+			daemon.BeginInProcessReset()
 			cancel = resetDaemonInProcess(cancel, &wg)
+			daemon.EndInProcessReset()
 		case done := <-inProcessReset:
 			logger.Log(0, "daemon in-process reset")
+			// Busy was begun in RequestInProcessReset (covers enqueue→run gap).
 			cancel = resetDaemonInProcess(cancel, &wg)
 			if done != nil {
 				close(done)
@@ -179,6 +184,10 @@ func closeRoutines(closers []context.CancelFunc, wg *sync.WaitGroup) {
 		Mqclient.Disconnect(250)
 	}
 	wg.Wait()
+	// Drop site-egress OS routes while the netmaker adapter still exists.
+	// Wiping EgressRouteCache alone (below) left Windows CIDRs installed after
+	// service stop / SIGHUP — same sticky-route issue as Desktop quit.
+	wireguard.ClearEgressOnDaemonShutdown()
 	// clear cache
 	auth.CleanJwtToken()
 	networking.ClearPeerInfoCache()
@@ -509,7 +518,8 @@ func startGoRoutines(wg *sync.WaitGroup) context.CancelFunc {
 	} else {
 		dns.GetDNSServerInstance().Stop()
 	}
-	if pullresp.Host.ManageSSH {
+	// Desktop/RAC builds never run the embedded SSH server (all OS).
+	if pullresp.Host.ManageSSH && !IsDesktopBuild() {
 		if err := sshserver.GetManager().Start(pullresp.AddressIdentityMap, pullresp.SshAuthorizedIdentities); err != nil {
 			slog.Error("[sshserver] failed to start", "error", err)
 		}
