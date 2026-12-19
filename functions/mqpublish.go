@@ -26,6 +26,7 @@ import (
 	"github.com/gravitl/netmaker/scope"
 	"github.com/gravitl/netmaker/utils"
 	"golang.org/x/exp/slog"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // buildHostUpdatePayload returns the payload to JSON-encode for either the
@@ -110,6 +111,7 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 	err := hostServerUpdate(models.HostUpdate{Action: models.UpdateHost})
 	if err != nil {
 		logger.Log(0, "could not publish endpoint change", err.Error())
+		HandleHostTenantAuthFailure(err)
 	}
 	for {
 		select {
@@ -132,32 +134,50 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 			}
 			if err := UpdateHostSettings(true); err != nil {
 				slog.Warn("failed to update host settings", err.Error())
+				_ = HandleHostTenantAuthFailure(err)
 			}
 		case <-ipTicker.C:
 			// Detect underlay IP changes via STUN on an ephemeral port. Do not STUN on
 			// ListenPort here — WireGuard already owns it, so binding would fail.
 			// Public listen port is only discovered at iface create (startGoRoutines).
-			if config.Netclient().IsStatic || wireguard.IGWRoutingActive() || isRelayedOnSingleNetwork() {
+			if shouldSkipPublicIPDetection() {
 				continue
 			}
 			ip4, _, _ := holePunchWgPort(4, 0)
 			ip6, _, _ := holePunchWgPort(6, 0)
+			// A single failed probe must not look like a lost endpoint (it would
+			// clear it and HardRestart). Retry before accepting nil.
+			ip4 = reprobeIfLost(ctx, 4, ip4, config.HostPublicIP != nil)
+			ip6 = reprobeIfLost(ctx, 6, ip6, config.HostPublicIP6 != nil)
+			if ctx.Err() != nil {
+				return
+			}
 			if ip4 == nil && ip6 == nil {
 				continue
 			}
-			// Re-check: an exit node can be selected while the STUN above is in
-			// flight, in which case the reply egressed through the exit and
-			// reports its public IP. Adopting it publishes the exit as this
-			// host's endpoint and triggers a spurious HardRestart.
-			if wireguard.IGWRoutingActive() {
+			// Re-check: exit can be selected / routes installed while STUN is in
+			// flight — the reply then reports the exit's public IP, not ours.
+			if shouldSkipPublicIPDetection() {
 				logger.Log(0, fmt.Sprintf(
-					"discarding STUN result; exit routing came up mid-detection (ipv4=%v ipv6=%v)", ip4, ip6))
+					"discarding STUN result; exit wanted or routing active mid-detection (ipv4=%v ipv6=%v)", ip4, ip6))
+				continue
+			}
+			// Exit peer underlay endpoint must never become this host's endpoint.
+			if stunMatchesHostPeerEndpoint(ip4) || stunMatchesHostPeerEndpoint(ip6) {
+				logger.Log(0, fmt.Sprintf(
+					"discarding STUN result; matches a peer endpoint (ipv4=%v ipv6=%v)", ip4, ip6))
 				continue
 			}
 			ipv4Changed := false
 			ipv6Changed := false
 			ipv6PrefixChanged := false
-			prevIP6 := config.HostPublicIP6
+			prevIP4 := cloneIP(config.HostPublicIP)
+			prevIP6 := cloneIP(config.HostPublicIP6)
+			var prevEp4, prevEp6 net.IP
+			if nc := config.Netclient(); nc != nil {
+				prevEp4 = cloneIP(nc.EndpointIP)
+				prevEp6 = cloneIP(nc.EndpointIPv6)
+			}
 			if ip4 != nil && ip4.To4() != nil && !ip4.IsUnspecified() && !config.HostPublicIP.Equal(ip4) {
 				slog.Debug("IP CHECKIN 1", "ipv4", ip4, "HostPublicIP", config.HostPublicIP)
 				config.HostPublicIP = ip4
@@ -182,11 +202,25 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 			if !ipv4Changed && !ipv6Changed {
 				continue
 			}
+			// Do not publish if exit became wanted after adopt — otherwise the
+			// server learns the exit's public IP as this host's endpoint.
+			if shouldSkipPublicIPDetection() {
+				restorePublicIPProbe(prevIP4, prevIP6, prevEp4, prevEp6)
+				logger.Log(0, "discarding public IP change; exit wanted or routing active before publish")
+				continue
+			}
 			// Always publish endpoint updates. HardRestart only for underlay
 			// network changes: IPv4 change, or IPv6 /64 prefix change. Same-/64
 			// IPv6 flips are privacy/temporary address rotation — publish only.
-			if err := UpdateHostSettings(true); err != nil {
-				slog.Warn("failed to update host settings", err.Error())
+			updErr := UpdateHostSettings(true)
+			if updErr != nil {
+				slog.Warn("failed to update host settings", updErr.Error())
+				// Tenant/auth dead: ForceLogout (Desktop) and do not HardRestart —
+				// restart loops with empty wg while publish keeps failing.
+				if HandleHostTenantAuthFailure(updErr) {
+					restorePublicIPProbe(prevIP4, prevIP6, prevEp4, prevEp6)
+					continue
+				}
 			}
 			if ipv6Changed {
 				if ip6 != nil && ip6.To4() == nil {
@@ -200,6 +234,14 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 				}
 			}
 			if ipv4Changed || ipv6PrefixChanged {
+				// Exit intent can appear after publish; never HardRestart for a
+				// STUN flip while exit is wanted. Roll back local endpoint state
+				// (server may already have the publish — next healthy check-in
+				// republishes underlay once exit is cleared).
+				if shouldSkipPublicIPDetection() {
+					restorePublicIPProbe(prevIP4, prevIP6, prevEp4, prevEp6)
+					continue
+				}
 				logger.Log(0, "restarting netclient due to network change...")
 				if ipv4Changed {
 					if ip4 != nil {
@@ -210,9 +252,130 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 				}
 				daemon.HardRestart()
 			}
+
 		}
 
 	}
+}
+
+const (
+	ipReprobeAttempts = 3
+	ipReprobeDelay    = 2 * time.Second
+)
+
+func cloneIP(ip net.IP) net.IP {
+	if ip == nil {
+		return nil
+	}
+	return append(net.IP(nil), ip...)
+}
+
+// restorePublicIPProbe rolls back HostPublicIP and EndpointIP after an aborted
+// STUN adopt (exit wanted mid-path, or tenant/auth failure after UpdateHostSettings).
+func restorePublicIPProbe(prevIP4, prevIP6, prevEp4, prevEp6 net.IP) {
+	config.HostPublicIP = prevIP4
+	config.HostPublicIP6 = prevIP6
+	nc := config.Netclient()
+	if nc == nil {
+		return
+	}
+	epChanged := !ipEqualOrBothNil(nc.EndpointIP, prevEp4) || !ipEqualOrBothNil(nc.EndpointIPv6, prevEp6)
+	nc.EndpointIP = prevEp4
+	nc.EndpointIPv6 = prevEp6
+	if epChanged {
+		if err := config.WriteNetclientConfig(); err != nil {
+			slog.Warn("failed to persist endpoint rollback after aborted IP probe", "error", err)
+		}
+	}
+}
+
+func ipEqualOrBothNil(a, b net.IP) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	return a.Equal(b)
+}
+
+// shouldSkipPublicIPDetection suppresses STUN while exit routing is installed,
+// Desktop still wants an exit (CurrGw may be empty after HardRestart), or the
+// peer list still carries a default-route exit peer. Otherwise STUN reports the
+// exit's public IP and HardRestart flaps underlay ↔ exit forever.
+func shouldSkipPublicIPDetection() bool {
+	nc := config.Netclient()
+	if nc == nil || nc.IsStatic {
+		return true
+	}
+	if wireguard.IGWRoutingActive() || callDesktopWantsIGW() || hostPeerHasDefaultRoute() {
+		return true
+	}
+	return isRelayedOnSingleNetwork()
+}
+
+// peerHasDefaultRoute reports 0.0.0.0/0 or ::/0 in the peer's AllowedIPs.
+func peerHasDefaultRoute(p wgtypes.PeerConfig) bool {
+	for _, aip := range p.AllowedIPs {
+		ones, bits := aip.Mask.Size()
+		if ones == 0 && (bits == 32 || bits == 128) {
+			return true
+		}
+	}
+	return false
+}
+
+// hostPeerHasDefaultRoute reports a peer with 0.0.0.0/0 or ::/0 AllowedIPs —
+// the server-advertised internet gateway, even before CurrGwNmIP is set.
+func hostPeerHasDefaultRoute() bool {
+	for _, p := range config.HostPeersSnapshot() {
+		if peerHasDefaultRoute(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// stunMatchesHostPeerEndpoint is true when STUN returned an internet-exit
+// peer's underlay endpoint. Ordinary peers behind the same NAT can share the
+// host's public IP; matching those would discard a valid STUN result.
+func stunMatchesHostPeerEndpoint(ip net.IP) bool {
+	if ip == nil || ip.IsUnspecified() {
+		return false
+	}
+	for _, p := range config.HostPeersSnapshot() {
+		if !peerHasDefaultRoute(p) {
+			continue
+		}
+		if p.Endpoint == nil || p.Endpoint.IP == nil {
+			continue
+		}
+		if p.Endpoint.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// reprobeIfLost retries the public IP probe when it returned nil although an
+// address was previously known, so a transient probe failure is not treated as
+// the endpoint being lost. Returns the first non-nil result, else nil.
+func reprobeIfLost(ctx context.Context, proto int, ip net.IP, hadPrev bool) net.IP {
+	if ip != nil || !hadPrev {
+		return ip
+	}
+	for i := 1; i <= ipReprobeAttempts; i++ {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(ipReprobeDelay):
+		}
+		if shouldSkipPublicIPDetection() {
+			return nil
+		}
+		if retry, _, _ := holePunchWgPort(proto, 0); retry != nil {
+			logger.Log(0, fmt.Sprintf("ipv%d probe recovered on retry %d", proto, i))
+			return retry
+		}
+	}
+	return nil
 }
 
 // hostUpdateWithServer - used to send host updates to server via restful api.
@@ -229,10 +392,18 @@ func hostUpdateWithServerTimeout(server *config.Server, hu models.HostUpdate, ti
 	}
 	var token string
 	var err error
-	if timeout > 0 {
+	// Timed path (logout/disconnect): split auth vs PUT so a 5–10s publish
+	// shows which step stalled. Untimed path (check-in) stays quiet.
+	timed := timeout > 0
+	authStart := time.Now()
+	if timed {
 		token, err = auth.AuthenticateOnce(server, host, timeout)
 	} else {
 		token, err = auth.Authenticate(server, host)
+	}
+	if timed {
+		logger.Log(0, fmt.Sprintf("host update auth took %s (budget=%s err=%v)",
+			time.Since(authStart).Round(time.Millisecond), timeout, err != nil))
 	}
 	if err != nil {
 		return err
@@ -245,10 +416,15 @@ func hostUpdateWithServerTimeout(server *config.Server, hu models.HostUpdate, ti
 	auth.ApplyAPIHeaders(headers, token, host)
 	headers.Set(scope.HeaderTenantID, host.TenantID)
 	payload := buildHostUpdatePayload(hu)
-	if timeout > 0 {
+	putStart := time.Now()
+	if timed {
 		_, err = ncutils.SendRequestOnce(http.MethodPut, url, headers, payload, timeout)
 	} else {
 		_, err = ncutils.SendRequest(http.MethodPut, url, headers, payload)
+	}
+	if timed {
+		logger.Log(0, fmt.Sprintf("host update put took %s (budget=%s err=%v)",
+			time.Since(putStart).Round(time.Millisecond), timeout, err != nil))
 	}
 	if err != nil {
 		if denyErr := auth.AsMDMDenied(err); errors.Is(denyErr, auth.ErrMDMDenied) {
@@ -287,7 +463,9 @@ func hostServerUpdate(hu models.HostUpdate) error {
 }
 
 func checkin() {
-	hostServerUpdate(models.HostUpdate{Action: models.CheckIn})
+	if err := hostServerUpdate(models.HostUpdate{Action: models.CheckIn}); err != nil {
+		HandleHostTenantAuthFailure(err)
+	}
 }
 
 // PublishNodeUpdate -- pushes node to broker
@@ -309,6 +487,9 @@ func publishNodeUpdate(node *config.Node, timeout time.Duration) error {
 	}
 	var err error
 	if timeout > 0 {
+		logger.Log(0, "network:", node.Network,
+			fmt.Sprintf("publishing node update (budget=%s connected=%v)",
+				timeout, node.Connected))
 		server := config.GetServer(config.CurrServer)
 		if server == nil {
 			err = errors.New("server config not found")
@@ -571,10 +752,14 @@ func UpdateHostSettings(fallback bool) error {
 			err = hostServerUpdate(models.HostUpdate{Action: models.UpdateHost})
 			if err != nil {
 				logger.Log(0, "could not publish endpoint change", err.Error())
+				HandleHostTenantAuthFailure(err)
+				return err
 			}
 		} else {
 			if err := PublishHostUpdate(config.CurrServer, models.UpdateHost); err != nil {
 				logger.Log(0, "could not publish endpoint change", err.Error())
+				HandleHostTenantAuthFailure(err)
+				return err
 			}
 		}
 	}

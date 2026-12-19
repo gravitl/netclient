@@ -160,6 +160,15 @@ func endSessionRelease() {
 	sessionReleased.Store(false)
 }
 
+// EndSessionRelease clears the logout latch once a Desktop session is live.
+// PUT /session must call this on every successful configure — including the
+// skip-restore path (empty desired / Switch Tenant / first login). Otherwise
+// FilterPreserved keeps returning nil and the next peer sync drops a manual
+// Connect back to Connected=false.
+func EndSessionRelease() {
+	endSessionRelease()
+}
+
 // RestoreDesiredConnections reconnects networks this user last had connected.
 // Used after desktop login. Restarts the daemon once if anything changes.
 func RestoreDesiredConnections(username, tenantID string) error {

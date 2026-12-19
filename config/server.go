@@ -358,7 +358,12 @@ func UpsertPartialServer(domain, api string) error {
 }
 
 // AlignCurrServer sets CurrServer to the resolved servers.json key when possible.
+// An empty CurrServer is an explicit Desktop Settings clear — do not adopt the
+// sole servers.json entry (MSP single-server would immediately re-bind).
 func AlignCurrServer() {
+	if strings.TrimSpace(CurrServer) == "" {
+		return
+	}
 	if _, key := ResolveServer(CurrServer); key != "" {
 		if CurrServer != key {
 			CurrServer = key

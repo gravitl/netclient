@@ -314,6 +314,13 @@ func runAutoRelayPeerScan(ctx context.Context) {
 	default:
 	}
 
+	// Desktop UI logged out (expired/cleared JWT): do not hammer peer_info.
+	// Host may still be enrolled locally after quit-with-keep-token.
+	if IsDesktopBuild() && !callIsSessionActive() {
+		slog.Debug("auto-relay: skip peer scan — no active Desktop session")
+		return
+	}
+
 	server := config.GetServer(config.CurrServer)
 	if server == nil {
 		return
@@ -330,6 +337,7 @@ func runAutoRelayPeerScan(ctx context.Context) {
 	peerInfo, err := networking.GetPeerInfo()
 	if err != nil {
 		slog.Error("failed to get peer info", "error", err)
+		HandleHostTenantAuthFailure(err)
 		return
 	}
 	devicePeerMap, err := wireguard.GetPeersFromDevice(ncutils.GetInterfaceName())

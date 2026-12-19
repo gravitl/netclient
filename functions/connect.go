@@ -37,6 +37,13 @@ func connectNetwork(network string, restart bool) error {
 		logger.Log(0, "connect", network, "failed:", err.Error())
 		return err
 	}
+	// Enroll/server-change in-process reset closes the WireGuard adapter. Wait
+	// before marking Connected so Close cannot remove an iface we just created
+	// (Windows: Connected UI with no device / empty `wg`).
+	if err := daemon.WaitInProcessResetIdle(45 * time.Second); err != nil {
+		logger.Log(0, "connect", network, "failed:", err.Error())
+		return err
+	}
 	// Join Pull + reassertDesired often marks Connected=true before Connect
 	// runs. Treat that as "ensure applied" when restart is requested so peers
 	// hit the WireGuard device (tenant switch / first join after reset).
@@ -97,6 +104,11 @@ func connectNetwork(network string, restart bool) error {
 // ApplyConnectionChange brings the live interface in line with the new node set
 // without bouncing the daemon, falling back to a restart only if that fails.
 func ApplyConnectionChange(op string) error {
+	if op == "connect" {
+		if err := daemon.WaitInProcessResetIdle(45 * time.Second); err != nil {
+			return err
+		}
+	}
 	wantIGW := op != "disconnect" && callDesktopWantsIGW()
 	if err := applyConnectionChangeInProcess(wantIGW); err != nil {
 		slog.Debug("in-process apply failed; falling back to daemon soft restart", "op", op, "error", err)
@@ -155,6 +167,13 @@ func disconnectNetwork(network string, restart, forgetDesired bool) error {
 			dns.ScheduleReconfigure()
 		}
 		if !restart {
+			// Logout / session release skips the daemon restart but must still
+			// drop the overlay address and its proto-kernel route, otherwise
+			// e.g. 100.x.y.0/24 and the node /32 linger on the iface.
+			flushIfaceAfterDisconnect()
+			// Stop listeners now (they were bound to the addresses just removed)
+			// rather than waiting for the scheduled OS DNS reconfigure.
+			dns.SyncForNodeChange()
 			return nil
 		}
 		// Peers/IGW/DNS already handled above. Skip full connection-change
