@@ -3,6 +3,7 @@ package tracker
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -42,6 +43,7 @@ type FlowTracker struct {
 	restoreAccounting   bool
 	restoreTimestamp    bool
 	cancel              context.CancelFunc
+	closed              bool
 	mu                  sync.Mutex
 }
 
@@ -62,7 +64,7 @@ func New(nodeIter NodeIterator, filter FlowEventFilter, participantEnricher Part
 
 	err = c.enableTimestamp()
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, c.disableAccounting())
 	}
 
 	return c, nil
@@ -72,6 +74,9 @@ func (c *FlowTracker) TrackConnections() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.closed {
+		return errors.New("flow tracker closed")
+	}
 	if c.cancel != nil {
 		c.cancel()
 		c.cancel = nil
@@ -210,15 +215,13 @@ func (c *FlowTracker) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.cancel()
-	c.cancel = nil
-
-	err := c.disableAccounting()
-	if err != nil {
-		return err
+	c.closed = true
+	if c.cancel != nil {
+		c.cancel()
+		c.cancel = nil
 	}
 
-	return c.disableTimestamp()
+	return errors.Join(c.disableAccounting(), c.disableTimestamp())
 }
 
 func (c *FlowTracker) getFlowID(flow *ct.Flow) string {

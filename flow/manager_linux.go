@@ -4,6 +4,7 @@ package flow
 
 import (
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -23,9 +24,8 @@ const RefreshDuration = 10 * time.Minute
 
 type Manager struct {
 	participantIdentifiers map[string]models.PeerIdentity
-	flowClient             *pbflow.GrpcClient
-	flowTracker            *tracker.FlowTracker
-	startOnce              sync.Once
+	lifecycle              sync.Mutex
+	stop                   func() error
 	mu                     sync.RWMutex
 }
 
@@ -39,31 +39,32 @@ func GetManager() *Manager {
 	return manager
 }
 
-func (m *Manager) Start(participantIdentifiers map[string]models.PeerIdentity) error {
+func (m *Manager) Start(participantIdentifiers map[string]models.PeerIdentity) (err error) {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+
 	m.mu.Lock()
 	m.participantIdentifiers = participantIdentifiers
 	m.mu.Unlock()
 
-	var err error
-	m.startOnce.Do(func() {
+	if m.stop == nil {
 		slog.Info("[flow] starting flow manager")
+		defer func() {
+			if err != nil {
+				slog.Debug("[flow] error starting flow manager: " + err.Error())
+			}
+		}()
 
-		querycache.GetManager().Enable()
-
-		flowClient := pbflow.NewGrpcClient(
-			config.GetServer(config.CurrServer).GRPC,
-			grpcoptions.WithTLS(&tls.Config{}),
-		)
-
-		err = flowClient.Start()
-		if err != nil {
-			return
+		server := config.GetServer(config.CurrServer)
+		if server == nil {
+			return errors.New("[flow] no current server")
+		}
+		flowClient := pbflow.NewGrpcClient(server.GRPC, grpcoptions.WithTLS(&tls.Config{}))
+		if err := flowClient.Start(); err != nil {
+			return errors.Join(err, flowClient.Stop())
 		}
 
-		m.flowClient = flowClient
-
-		var flowTracker *tracker.FlowTracker
-		flowTracker, err = tracker.New(
+		flowTracker, err := tracker.New(
 			func(f func(node *models.CommonNode) bool) {
 				for _, node := range config.GetNodes() {
 					if node.Server == config.CurrServer {
@@ -157,48 +158,32 @@ func (m *Manager) Start(participantIdentifiers map[string]models.PeerIdentity) e
 			flowClient,
 		)
 		if err != nil {
-			return
+			return errors.Join(err, flowClient.Stop())
+		}
+		if err := flowTracker.TrackConnections(); err != nil {
+			return errors.Join(err, flowTracker.Close(), flowClient.Stop())
 		}
 
-		m.flowTracker = flowTracker
-
-		err = m.flowTracker.TrackConnections()
-		if err != nil {
-			return
+		querycache.GetManager().Enable()
+		m.stop = func() error {
+			querycache.GetManager().Disable()
+			return errors.Join(flowTracker.Close(), flowClient.Stop())
 		}
-	})
-	if err != nil {
-		slog.Debug("[flow] error starting flow manager: " + err.Error())
 	}
-
-	return err
+	return nil
 }
 
 func (m *Manager) Stop() error {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	if m.stop == nil {
+		return nil
+	}
 	slog.Debug("[flow] stopping flow manager")
-
-	querycache.GetManager().Disable()
-
-	if m.flowClient != nil {
-		err := m.flowClient.Stop()
-		if err != nil {
-			slog.Debug("[flow] error stopping flow manager: " + err.Error())
-			return err
-		}
-		m.flowClient = nil
+	err := m.stop()
+	m.stop = nil
+	if err != nil {
+		slog.Debug("[flow] error stopping flow manager: " + err.Error())
 	}
-
-	if m.flowTracker != nil {
-		err := m.flowTracker.Close()
-		if err != nil {
-			slog.Debug("[flow] error stopping flow manager: " + err.Error())
-			return err
-		}
-		m.flowTracker = nil
-	}
-
-	// reset start once
-	m.startOnce = sync.Once{}
-
-	return nil
+	return err
 }
