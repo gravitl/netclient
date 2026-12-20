@@ -64,17 +64,18 @@ func RunInitiatorExchange(conn *Conn, localWGPK, peerWGPK string, epoch uint64, 
 		PeerXWingPK:   sk.PublicKey(),
 		Ciphertext:    resp.Ciphertext,
 		Capabilities:  caps,
+		Epoch:         epoch,
 	})
 	keys, err := DeriveSessionKeys(ss, transcript)
 	if err != nil {
 		return zeroKeys, nil, err
 	}
-	want := ConfirmTag(keys.Confirm[:], exchangeID, RoleResponder, localWGPK, peerWGPK)
+	want := ConfirmTag(keys.Confirm[:], exchangeID, RoleResponder, localWGPK, peerWGPK, epoch)
 	if !EqualMAC(want, resp.ConfirmTag) {
 		keys.Zero()
 		return zeroKeys, nil, errors.New("pqc: responder confirm failed")
 	}
-	tag := ConfirmTag(keys.Confirm[:], exchangeID, RoleInitiator, localWGPK, peerWGPK)
+	tag := ConfirmTag(keys.Confirm[:], exchangeID, RoleInitiator, localWGPK, peerWGPK, epoch)
 	if err := conn.WriteFrame(MsgKeyConfirm, EncodeKeyConfirm(KeyConfirmPayload{
 		ExchangeID: exchangeID,
 		Role:       RoleInitiator,
@@ -122,13 +123,14 @@ func RunResponderExchange(conn *Conn, initFrame Frame, localWGPK, peerWGPK strin
 		PeerXWingPK:   initMsg.XWingPK,
 		Ciphertext:    ct,
 		Capabilities:  caps,
+		Epoch:         initMsg.Epoch,
 	})
 	keys, err := DeriveSessionKeys(ss, transcript)
 	if err != nil {
 		return zeroKeys, nil, 0, err
 	}
 
-	confirm := ConfirmTag(keys.Confirm[:], initMsg.ExchangeID, RoleResponder, initMsg.InitiatorWGPK, initMsg.ResponderWGPK)
+	confirm := ConfirmTag(keys.Confirm[:], initMsg.ExchangeID, RoleResponder, initMsg.InitiatorWGPK, initMsg.ResponderWGPK, initMsg.Epoch)
 	if err := conn.WriteFrame(MsgExchangeResp, EncodeExchangeResp(ExchangeRespPayload{
 		ExchangeID: initMsg.ExchangeID,
 		Ciphertext: ct,
@@ -152,7 +154,7 @@ func RunResponderExchange(conn *Conn, initFrame Frame, localWGPK, peerWGPK strin
 		keys.Zero()
 		return zeroKeys, nil, 0, err
 	}
-	want := ConfirmTag(keys.Confirm[:], initMsg.ExchangeID, RoleInitiator, initMsg.InitiatorWGPK, initMsg.ResponderWGPK)
+	want := ConfirmTag(keys.Confirm[:], initMsg.ExchangeID, RoleInitiator, initMsg.InitiatorWGPK, initMsg.ResponderWGPK, initMsg.Epoch)
 	if !EqualMAC(want, conf.Tag) {
 		keys.Zero()
 		return zeroKeys, nil, 0, errors.New("pqc: initiator confirm failed")

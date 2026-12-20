@@ -108,14 +108,17 @@ func (s *PeerPQState) ClearSecrets() {
 	s.ExchangeID = nil
 }
 
-// PromotePending installs pending into installed/verified slots after verification.
+// PromotePending marks the already-installed pending key as verified.
+// InstallPending already moved the prior installed key into PreviousPSK, so
+// promotion must keep that rollback material.
 func (s *PeerPQState) PromotePending() {
 	if s == nil || s.PendingPSK == nil {
 		return
 	}
-	clear32(s.PreviousPSK)
-	s.PreviousPSK = s.InstalledPSK
-	s.InstalledPSK = s.PendingPSK
+	if s.InstalledPSK == nil {
+		s.InstalledPSK = clone32(s.PendingPSK[:])
+	}
+	clear32(s.PendingPSK)
 	s.PendingPSK = nil
 	s.VerifiedPSK = clone32(s.InstalledPSK[:])
 	s.ActiveEpoch = s.PendingEpoch

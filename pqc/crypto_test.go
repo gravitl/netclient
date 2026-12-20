@@ -64,6 +64,10 @@ func TestCanonicalTranscriptStable(t *testing.T) {
 	if !bytes.Equal(a, b) {
 		t.Fatal("transcript not stable")
 	}
+	p.Epoch = 2
+	if bytes.Equal(a, CanonicalTranscript(p)) {
+		t.Fatal("transcript must bind epoch")
+	}
 }
 
 func TestSelectInitiator(t *testing.T) {

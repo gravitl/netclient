@@ -46,9 +46,9 @@ Expand with domain-separated labels:
 | `nm-pqc/v1/confirm` | Key confirmation key |
 | `nm-pqc/v1/activate` | Activation MAC key |
 
-Transcript (length-prefixed fields): version, suite, exchange_id, initiator WGPK, responder WGPK, empty role slot, X-Wing PK, ciphertext, capabilities blob.
+Transcript (length-prefixed fields): version, suite, exchange_id, initiator WGPK, responder WGPK, empty role slot, X-Wing PK, ciphertext, capabilities blob, epoch.
 
-Confirm tags: `HMAC(confirm_key, exchange_id \|\| role \|\| initiatorWG \|\| responderWG \|\| suite)`.
+Confirm tags: `HMAC(confirm_key, exchange_id \|\| role \|\| initiatorWG \|\| responderWG \|\| suite \|\| epoch)`.
 
 ## Activation
 

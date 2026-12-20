@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 )
 
 const (
@@ -27,7 +29,7 @@ const (
 	MsgStatus           byte = 0x08
 	MsgNegotiateRequest byte = 0x09
 
-	maxFrameSize = 8 << 10 // 8 KiB
+	maxFrameSize  = 8 << 10 // 8 KiB
 	exchangeIDLen = 16
 )
 
@@ -106,15 +108,16 @@ func readLP(b []byte) (field, rest []byte, err error) {
 
 // TranscriptParts are bound into the AKE transcript.
 type TranscriptParts struct {
-	Version         uint16
-	Suite           string
-	ExchangeID      []byte
-	InitiatorWGPK   string
-	ResponderWGPK   string
-	LocalRole       Role
-	PeerXWingPK     []byte
-	Ciphertext      []byte
-	Capabilities    []byte
+	Version       uint16
+	Suite         string
+	ExchangeID    []byte
+	InitiatorWGPK string
+	ResponderWGPK string
+	LocalRole     Role
+	PeerXWingPK   []byte
+	Ciphertext    []byte
+	Capabilities  []byte
+	Epoch         uint64
 }
 
 // CanonicalTranscript builds an unambiguous byte encoding of the exchange context.
@@ -131,6 +134,9 @@ func CanonicalTranscript(p TranscriptParts) []byte {
 	buf = appendLP(buf, p.PeerXWingPK)
 	buf = appendLP(buf, p.Ciphertext)
 	buf = appendLP(buf, p.Capabilities)
+	var ep [8]byte
+	binary.BigEndian.PutUint64(ep[:], p.Epoch)
+	buf = appendLP(buf, ep[:])
 	return buf
 }
 
@@ -244,7 +250,7 @@ func DecodeExchangeInit(b []byte) (ExchangeInitPayload, error) {
 type ExchangeRespPayload struct {
 	ExchangeID []byte
 	Ciphertext []byte
-	MAC        []byte // HMAC over transcript with session MAC key after derivation on responder... 
+	MAC        []byte // HMAC over transcript with session MAC key after derivation on responder...
 	// Actually MAC is computed after both have ss. Responder includes confirm tag instead.
 	ConfirmTag []byte
 }
@@ -423,13 +429,16 @@ func DecodeStatus(b []byte) (StatusPayload, error) {
 }
 
 // ConfirmTag computes a direction-specific confirmation HMAC.
-func ConfirmTag(confirmKey []byte, exchangeID []byte, role Role, initiatorWG, responderWG string) []byte {
+func ConfirmTag(confirmKey []byte, exchangeID []byte, role Role, initiatorWG, responderWG string, epoch uint64) []byte {
 	mac := hmac.New(sha256.New, confirmKey)
 	mac.Write(exchangeID)
 	mac.Write([]byte(role))
 	mac.Write([]byte(initiatorWG))
 	mac.Write([]byte(responderWG))
 	mac.Write([]byte(AlgorithmSuite))
+	var ep [8]byte
+	binary.BigEndian.PutUint64(ep[:], epoch)
+	mac.Write(ep[:])
 	return mac.Sum(nil)
 }
 
@@ -475,29 +484,73 @@ func ValidatePeerIdentities(initWG, respWG, expectedLocal, expectedPeer string, 
 	return nil
 }
 
+const (
+	replaySeenTTL = 5 * time.Minute
+	replaySeenMax = 10000
+)
+
 // ReplaySeen tracks exchange IDs to reject duplicates within a process.
 type ReplaySeen struct {
-	seen map[string]struct{}
+	mu   sync.Mutex
+	seen map[string]time.Time
+	ttl  time.Duration
+	max  int
+	now  func() time.Time
 }
 
 func NewReplaySeen() *ReplaySeen {
-	return &ReplaySeen{seen: make(map[string]struct{})}
+	return &ReplaySeen{
+		seen: make(map[string]time.Time),
+		ttl:  replaySeenTTL,
+		max:  replaySeenMax,
+		now:  time.Now,
+	}
 }
 
 func (r *ReplaySeen) CheckAndRemember(id []byte) error {
 	if r == nil {
 		return nil
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	r.expireLocked(now)
 	key := string(id)
 	if _, ok := r.seen[key]; ok {
 		return errors.New("pqc: replayed exchange id")
 	}
-	// Bound memory: drop when large
-	if len(r.seen) > 10000 {
-		r.seen = make(map[string]struct{})
+	if r.max > 0 && len(r.seen) >= r.max {
+		r.evictOldestLocked()
 	}
-	r.seen[key] = struct{}{}
+	r.seen[key] = now
 	return nil
+}
+
+func (r *ReplaySeen) expireLocked(now time.Time) {
+	if r.ttl <= 0 {
+		return
+	}
+	for key, seenAt := range r.seen {
+		if now.Sub(seenAt) > r.ttl {
+			delete(r.seen, key)
+		}
+	}
+}
+
+func (r *ReplaySeen) evictOldestLocked() {
+	var oldestKey string
+	var oldestAt time.Time
+	first := true
+	for key, seenAt := range r.seen {
+		if first || seenAt.Before(oldestAt) {
+			oldestKey = key
+			oldestAt = seenAt
+			first = false
+		}
+	}
+	if !first {
+		delete(r.seen, oldestKey)
+	}
 }
 
 func SameBytes(a, b []byte) bool {
