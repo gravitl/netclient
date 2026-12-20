@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/exp/slog"
@@ -43,8 +44,9 @@ type Manager struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	started bool
-	sem     chan struct{}
+	started  bool
+	sem      chan struct{}
+	disabled atomic.Bool
 }
 
 var (
@@ -119,6 +121,7 @@ func (m *Manager) Start(parent context.Context) {
 	}
 	m.sem = make(chan struct{}, m.Workers)
 	m.started = true
+	m.disabled.Store(false)
 	m.wg.Add(1)
 	go m.rotationLoop()
 	slog.Info("pqc manager started", "instance_id", m.InstanceID, "xwing", XWingDraftRevision)
@@ -153,6 +156,8 @@ func (m *Manager) MergePeersForConfigure(localWGPK string, peers []wgtypes.PeerC
 			if st.VerifiedProtected {
 				st.VerifiedProtected = false
 				st.Activation = PhaseInstalled // still installed, needs re-verify
+				st.HandshakeAfter = time.Now()
+				st.NextRotation = time.Time{}
 			}
 		})
 	}
@@ -172,6 +177,7 @@ func (m *Manager) OnPeersUpdated() {
 		slog.Info("[pqc] OnPeersUpdated: disabled")
 		return
 	}
+	m.disabled.Store(false)
 	fmt.Printf("[pqc] OnPeersUpdated local=%s peers=%d metrics_port=%d\n", shortKey(local), len(peers), port)
 	slog.Info("[pqc] OnPeersUpdated",
 		"local", shortKey(local),
@@ -196,6 +202,7 @@ func (m *Manager) OnPeersUpdated() {
 		live[p.PublicKey.String()] = p
 		key := PeerKey{LocalPublicKey: local, PeerPublicKey: p.PublicKey.String()}
 		st := m.Store.GetOrCreate(key)
+		st.mu.Lock()
 		st.OverlayIP = ""
 		if p.OverlayIP != nil {
 			st.OverlayIP = p.OverlayIP.String()
@@ -204,23 +211,42 @@ func (m *Manager) OnPeersUpdated() {
 				"peer", shortKey(p.PublicKey.String()),
 				"allowed_ips", len(p.AllowedIPs))
 		}
-		if st.InstalledPSK != nil {
+		overlay := st.OverlayIP
+		status := st.Status
+		verified := st.VerifiedProtected
+		hasPSK := st.InstalledPSK != nil
+		inFlight := st.InFlight
+		st.mu.Unlock()
+		if hasPSK && verified {
 			fmt.Printf("[pqc] peer %s already has PSK status=%s verified=%v\n",
-				shortKey(p.PublicKey.String()), st.Status, st.VerifiedProtected)
+				shortKey(p.PublicKey.String()), status, verified)
 			continue
 		}
-		if st.Status == StatusNegotiating || st.Status == StatusActivating {
-			fmt.Printf("[pqc] peer %s already in flight status=%s\n", shortKey(p.PublicKey.String()), st.Status)
+		if hasPSK && !verified {
+			if inFlight || status == StatusNegotiating || status == StatusActivating {
+				fmt.Printf("[pqc] peer %s already in flight status=%s\n", shortKey(p.PublicKey.String()), status)
+				continue
+			}
+			fmt.Printf("[pqc] peer %s installed but unverified; scheduling re-verify\n",
+				shortKey(p.PublicKey.String()))
+			scheduled++
+			m.enqueue(func() { m.reverifyOrEstablish(key) })
 			continue
 		}
+		if inFlight || status == StatusNegotiating || status == StatusActivating {
+			fmt.Printf("[pqc] peer %s already in flight status=%s\n", shortKey(p.PublicKey.String()), status)
+			continue
+		}
+		st.mu.Lock()
 		st.Status = StatusPending
+		st.mu.Unlock()
 		scheduled++
 		init := SelectInitiator(local, key.PeerPublicKey)
 		fmt.Printf("[pqc] scheduling establish peer=%s overlay=%s initiator=%v\n",
-			shortKey(p.PublicKey.String()), st.OverlayIP, init)
+			shortKey(p.PublicKey.String()), overlay, init)
 		slog.Info("[pqc] scheduling establish",
 			"peer", shortKey(p.PublicKey.String()),
-			"overlay", st.OverlayIP,
+			"overlay", overlay,
 			"initiator", init)
 		m.enqueue(func() { m.establishPeer(key) })
 	}
@@ -240,27 +266,51 @@ func (m *Manager) discardPeerPQ(key PeerKey, reason string) {
 	if !ok || st == nil {
 		return
 	}
+	st.mu.Lock()
 	hadPSK := st.InstalledPSK != nil || st.PendingPSK != nil || st.PreviousPSK != nil || st.VerifiedProtected
+	status := st.Status
+	inFlight := st.InFlight
+	st.mu.Unlock()
 	fmt.Printf("[pqc] discarding peer PQ state peer=%s reason=%s had_psk=%v status=%s\n",
-		shortKey(key.PeerPublicKey), reason, hadPSK, st.Status)
+		shortKey(key.PeerPublicKey), reason, hadPSK, status)
 	slog.Info("[pqc] discarding peer PQ state",
 		"peer", shortKey(key.PeerPublicKey),
 		"reason", reason,
 		"had_psk", hadPSK)
-	ClearForRecovery(st, reason)
-	if hadPSK && m.WG != nil {
-		if snap, err := m.WG.SnapshotPeer(key.PeerPublicKey); err == nil {
-			if err := m.WG.ResetPeerWithPSK(snap, nil); err != nil {
-				fmt.Printf("[pqc] clear WireGuard PSK FAILED peer=%s err=%v\n", shortKey(key.PeerPublicKey), err)
-				slog.Warn("[pqc] clear WireGuard PSK failed", "peer", shortKey(key.PeerPublicKey), "err", err)
-			} else {
-				fmt.Printf("[pqc] cleared WireGuard PSK peer=%s\n", shortKey(key.PeerPublicKey))
-			}
-		} else {
-			fmt.Printf("[pqc] snapshot for PSK clear FAILED peer=%s err=%v\n", shortKey(key.PeerPublicKey), err)
+	if inFlight {
+		st.mu.Lock()
+		st.Status = StatusRecovering
+		st.RecoveryReason = reason
+		ScheduleRetry(st)
+		st.mu.Unlock()
+		return
+	}
+	if hadPSK {
+		if err := m.clearDevicePSK(key.PeerPublicKey); err != nil {
+			fmt.Printf("[pqc] clear WireGuard PSK FAILED peer=%s err=%v\n", shortKey(key.PeerPublicKey), err)
+			slog.Warn("[pqc] clear WireGuard PSK failed; keeping PQ state", "peer", shortKey(key.PeerPublicKey), "err", err)
+			st.mu.Lock()
+			st.Status = StatusRecovering
+			st.RecoveryReason = reason
+			st.FailedStage = "psk_clear"
+			st.NextRotation = time.Now().Add(retryAfterFailure)
+			st.mu.Unlock()
+			return
 		}
+		fmt.Printf("[pqc] cleared WireGuard PSK peer=%s\n", shortKey(key.PeerPublicKey))
 	}
 	m.Store.Delete(key)
+}
+
+func (m *Manager) clearDevicePSK(peerPubKey string) error {
+	if m.WG == nil {
+		return nil
+	}
+	snap, err := m.WG.SnapshotPeer(peerPubKey)
+	if err != nil {
+		return err
+	}
+	return m.WG.ResetPeerWithPSK(snap, nil)
 }
 
 func shortKey(s string) string {
@@ -315,7 +365,13 @@ func (m *Manager) HandleInvalidateSignal(sig InvalidateSignal) {
 	}
 	key := PeerKey{LocalPublicKey: local, PeerPublicKey: sig.FromHostPubKey}
 	st, _ := m.Store.Get(key)
-	ok, why := ShouldAcceptInvalidation(st, sig, m.InstanceID, time.Now())
+	if st != nil {
+		st.mu.Lock()
+	}
+	ok, why := ShouldAcceptInvalidation(st, sig, m.InstanceID, local, time.Now())
+	if st != nil {
+		st.mu.Unlock()
+	}
 	if !ok {
 		slog.Info("pqc invalidate rejected", "reason", why, "peer", sig.FromHostPubKey)
 		return
@@ -323,13 +379,24 @@ func (m *Manager) HandleInvalidateSignal(sig InvalidateSignal) {
 	if st == nil {
 		st = m.Store.GetOrCreate(key)
 	}
-	ClearForRecovery(st, sig.Reason)
-	// Clear WG PSK by resetting peer without PSK then re-establish.
-	if m.WG != nil {
-		if snap, err := m.WG.SnapshotPeer(key.PeerPublicKey); err == nil {
-			_ = m.WG.ResetPeerWithPSK(snap, nil)
+	st.mu.Lock()
+	hadPSK := st.InstalledPSK != nil || st.PendingPSK != nil || st.PreviousPSK != nil || st.VerifiedProtected
+	st.Status = StatusRecovering
+	st.RecoveryReason = sig.Reason
+	st.mu.Unlock()
+	if hadPSK {
+		if err := m.clearDevicePSK(key.PeerPublicKey); err != nil {
+			slog.Warn("[pqc] invalidate PSK clear failed; keeping state", "peer", shortKey(key.PeerPublicKey), "err", err)
+			st.mu.Lock()
+			st.FailedStage = "psk_clear"
+			st.NextRotation = time.Now().Add(retryAfterFailure)
+			st.mu.Unlock()
+			return
 		}
 	}
+	st.mu.Lock()
+	ClearForRecovery(st, sig.Reason)
+	st.mu.Unlock()
 	m.enqueue(func() { m.establishPeer(key) })
 }
 
@@ -338,29 +405,54 @@ func (m *Manager) ReapplyInstalledPSKs() {
 	if m.WG == nil {
 		return
 	}
+	type pending struct {
+		key PeerKey
+		psk *[32]byte
+	}
+	var items []pending
 	m.Store.ForEach(func(st *PeerPQState) {
 		if st.InstalledPSK == nil {
 			return
 		}
-		if err := m.WG.InstallPSKInPlace(st.Key.PeerPublicKey, st.InstalledPSK); err != nil {
-			slog.Warn("pqc reapply psk failed", "peer", st.Key.PeerPublicKey, "err", err)
-			return
-		}
-		st.VerifiedProtected = false
-		st.Activation = PhaseInstalled
+		items = append(items, pending{key: st.Key, psk: clone32(st.InstalledPSK[:])})
 	})
+	for _, item := range items {
+		if err := m.WG.InstallPSKInPlace(item.key.PeerPublicKey, item.psk); err != nil {
+			slog.Warn("pqc reapply psk failed", "peer", item.key.PeerPublicKey, "err", err)
+			continue
+		}
+		m.Store.WithState(item.key, func(st *PeerPQState) {
+			st.VerifiedProtected = false
+			st.Activation = PhaseInstalled
+			st.HandshakeAfter = time.Now()
+			st.NextRotation = time.Time{}
+		})
+		key := item.key
+		m.enqueue(func() { m.reverifyOrEstablish(key) })
+	}
 }
+
+var disableWaitTimeout = 45 * time.Second
 
 // DisableAndClear coordinates disablement.
 func (m *Manager) DisableAndClear(reason string) {
-	m.Store.ForEach(func(st *PeerPQState) {
-		ClearForRecovery(st, reason)
-		if m.WG != nil {
-			if snap, err := m.WG.SnapshotPeer(st.Key.PeerPublicKey); err == nil {
-				_ = m.WG.ResetPeerWithPSK(snap, nil)
-			}
+	m.disabled.Store(true)
+	m.waitForIdle(disableWaitTimeout)
+	keys := m.Store.SnapshotKeys()
+	for _, key := range keys {
+		m.discardPeerPQ(key, reason)
+	}
+}
+
+func (m *Manager) waitForIdle(timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if !m.Store.AnyInFlight() {
+			return
 		}
-	})
+		time.Sleep(50 * time.Millisecond)
+	}
+	slog.Warn("[pqc] disable wait timed out with in-flight ops")
 }
 
 func (m *Manager) enqueue(fn func()) {
@@ -402,27 +494,92 @@ func (m *Manager) tickRotation() {
 		return
 	}
 	_ = peers
+	type rotateCand struct {
+		key   PeerKey
+		epoch uint64
+	}
+	var due []rotateCand
+	var retry []PeerKey
 	m.Store.ForEach(func(st *PeerPQState) {
+		if NeedsReverify(st) {
+			retry = append(retry, st.Key)
+			return
+		}
 		if !st.VerifiedProtected || st.Status != StatusActive {
 			return
 		}
 		if st.NextRotation.IsZero() || time.Now().Before(st.NextRotation) {
 			return
 		}
+		due = append(due, rotateCand{key: st.Key, epoch: st.ActiveEpoch})
+	})
+	for _, key := range retry {
+		k := key
+		fmt.Printf("[pqc] retry unverified/failed peer=%s\n", shortKey(k.PeerPublicKey))
+		m.enqueue(func() { m.reverifyOrEstablish(k) })
+	}
+	for _, cand := range due {
 		act := PeerActivity{}
 		if m.Activity != nil {
-			act = m.Activity(st.Key.PeerPublicKey)
+			act = m.Activity(cand.key.PeerPublicKey)
 		}
-		if !ShouldRotate(st, act, m.RotateIdle) {
-			fmt.Printf("[pqc] rotation deferred peer=%s idle=%v offline=%v rotate_idle=%v next=%s\n",
-				shortKey(st.Key.PeerPublicKey), IsIdle(act, 0), act.Offline, m.RotateIdle,
-				st.NextRotation.Format(time.RFC3339))
+		var rotate bool
+		m.Store.WithState(cand.key, func(st *PeerPQState) {
+			rotate = ShouldRotate(st, act, m.RotateIdle)
+			if !rotate {
+				fmt.Printf("[pqc] rotation deferred peer=%s idle=%v offline=%v rotate_idle=%v next=%s\n",
+					shortKey(st.Key.PeerPublicKey), IsIdle(act, 0), act.Offline, m.RotateIdle,
+					st.NextRotation.Format(time.RFC3339))
+			}
+		})
+		if !rotate {
+			continue
+		}
+		key := cand.key
+		fmt.Printf("[pqc] rotation due peer=%s epoch=%d\n", shortKey(key.PeerPublicKey), cand.epoch)
+		m.enqueue(func() { m.rotatePeer(key, local, port) })
+	}
+}
+
+func (m *Manager) reverifyOrEstablish(key PeerKey) {
+	fmt.Printf("[pqc] reverifyOrEstablish begin peer=%s\n", shortKey(key.PeerPublicKey))
+	st, ok := m.Store.TryBeginOp(key)
+	if !ok {
+		fmt.Printf("[pqc] reverify skipped: op in flight peer=%s\n", shortKey(key.PeerPublicKey))
+		return
+	}
+	if m.disabled.Load() {
+		m.Store.EndOp(key)
+		return
+	}
+	st.mu.Lock()
+	hasPSK := st.InstalledPSK != nil
+	verified := st.VerifiedProtected
+	if hasPSK && !verified {
+		if st.HandshakeAfter.IsZero() {
+			st.HandshakeAfter = time.Now()
+		}
+		if st.Activation != PhaseInstalled {
+			st.Activation = PhaseInstalled
+		}
+	}
+	st.mu.Unlock()
+	if hasPSK && !verified && m.WG != nil {
+		if err := WaitAndVerify(st, m.WG); err == nil {
+			st.mu.Lock()
+			ScheduleAfterSuccess(st, m.RotationInterval)
+			epoch := st.ActiveEpoch
+			st.mu.Unlock()
+			fmt.Printf("[pqc] reverify SUCCESS peer=%s epoch=%d\n", shortKey(key.PeerPublicKey), epoch)
+			m.Store.EndOp(key)
 			return
 		}
-		key := st.Key
-		fmt.Printf("[pqc] rotation due peer=%s epoch=%d\n", shortKey(key.PeerPublicKey), st.ActiveEpoch)
-		m.enqueue(func() { m.rotatePeer(key, local, port) })
-	})
+		st.mu.Lock()
+		ScheduleRetry(st)
+		st.mu.Unlock()
+	}
+	m.Store.EndOp(key)
+	m.establishPeer(key)
 }
 
 func (m *Manager) establishPeer(key PeerKey) {
@@ -435,9 +592,11 @@ func (m *Manager) establishPeer(key PeerKey) {
 	defer m.Store.EndOp(key)
 
 	local, peers, port, enabled := m.Peers()
-	if !enabled {
+	if !enabled || m.disabled.Load() {
 		fmt.Printf("[pqc] establish aborted: disabled\n")
+		st.mu.Lock()
 		st.Status = StatusDisabled
+		st.mu.Unlock()
 		return
 	}
 	var peer ActualPeer
@@ -450,8 +609,11 @@ func (m *Manager) establishPeer(key PeerKey) {
 		}
 	}
 	if !found || peer.OverlayIP == nil {
+		st.mu.Lock()
 		st.Status = StatusFailed
 		st.FailedStage = "no_overlay"
+		ScheduleRetry(st)
+		st.mu.Unlock()
 		fmt.Printf("[pqc] establish FAILED no_overlay peer=%s found=%v overlay=%v\n",
 			shortKey(key.PeerPublicKey), found, peer.OverlayIP)
 		slog.Warn("[pqc] establish failed: peer missing or no overlay IP",
@@ -461,7 +623,10 @@ func (m *Manager) establishPeer(key PeerKey) {
 		return
 	}
 	if !SelectInitiator(local, key.PeerPublicKey) {
+		st.mu.Lock()
 		st.Status = StatusPending
+		ScheduleRetry(st)
+		st.mu.Unlock()
 		fmt.Printf("[pqc] not initiator — probing peer=%s overlay=%s:%d\n",
 			shortKey(key.PeerPublicKey), peer.OverlayIP, port)
 		if err := m.probeCapabilities(peer.OverlayIP, port, key.PeerPublicKey, local, true); err != nil {
@@ -470,19 +635,29 @@ func (m *Manager) establishPeer(key PeerKey) {
 		}
 		return
 	}
+	st.mu.Lock()
 	st.Status = StatusNegotiating
+	epoch := st.ActiveEpoch + 1
+	st.mu.Unlock()
 	fmt.Printf("[pqc] establish START initiator peer=%s overlay=%s:%d\n",
 		shortKey(key.PeerPublicKey), peer.OverlayIP, port)
-	if err := m.doExchangeAndActivate(st, peer.OverlayIP, port, local, key.PeerPublicKey, ModeInitialReset, st.ActiveEpoch+1); err != nil {
+	if err := m.doExchangeAndActivate(st, peer.OverlayIP, port, local, key.PeerPublicKey, ModeInitialReset, epoch); err != nil {
 		fmt.Printf("[pqc] establish FAILED peer=%s err=%v\n", shortKey(key.PeerPublicKey), err)
 		slog.Warn("[pqc] establish failed", "peer", shortKey(key.PeerPublicKey), "err", err)
+		st.mu.Lock()
 		st.Status = StatusFailed
 		st.FailedStage = "establish"
+		ScheduleRetry(st)
+		st.mu.Unlock()
 		return
 	}
-	fmt.Printf("[pqc] establish SUCCESS peer=%s epoch=%d verified=%v\n",
-		shortKey(key.PeerPublicKey), st.ActiveEpoch, st.VerifiedProtected)
+	st.mu.Lock()
 	ScheduleAfterSuccess(st, m.RotationInterval)
+	activeEpoch := st.ActiveEpoch
+	verified := st.VerifiedProtected
+	st.mu.Unlock()
+	fmt.Printf("[pqc] establish SUCCESS peer=%s epoch=%d verified=%v\n",
+		shortKey(key.PeerPublicKey), activeEpoch, verified)
 }
 
 func (m *Manager) rotatePeer(key PeerKey, local string, port int) {
@@ -493,12 +668,16 @@ func (m *Manager) rotatePeer(key PeerKey, local string, port int) {
 		return
 	}
 	defer m.Store.EndOp(key)
-	if ActivationUnresolved(st) || !st.VerifiedProtected {
+	st.mu.Lock()
+	unresolved := ActivationUnresolved(st) || !st.VerifiedProtected
+	epoch := st.ActiveEpoch + 1
+	st.mu.Unlock()
+	if unresolved {
 		fmt.Printf("[pqc] rotate skipped: unresolved/unverified peer=%s\n", shortKey(key.PeerPublicKey))
 		return
 	}
 	_, peers, _, enabled := m.Peers()
-	if !enabled {
+	if !enabled || m.disabled.Load() {
 		return
 	}
 	var peer ActualPeer
@@ -510,28 +689,39 @@ func (m *Manager) rotatePeer(key PeerKey, local string, port int) {
 	}
 	if peer.OverlayIP == nil || !peer.EnablePQC {
 		fmt.Printf("[pqc] rotate skipped: no overlay or enable_pqc=false peer=%s\n", shortKey(key.PeerPublicKey))
+		st.mu.Lock()
 		st.Status = StatusActive
 		st.NextRotation = NextRotationTime(m.RotationInterval, DefaultRotationJitter)
+		st.mu.Unlock()
 		return
 	}
 	if !SelectInitiator(local, key.PeerPublicKey) {
 		fmt.Printf("[pqc] rotate skipped: not initiator peer=%s\n", shortKey(key.PeerPublicKey))
+		st.mu.Lock()
 		st.Status = StatusActive
 		st.NextRotation = NextRotationTime(m.RotationInterval, DefaultRotationJitter)
+		st.mu.Unlock()
 		return
 	}
+	st.mu.Lock()
 	st.Status = StatusRotating
+	st.mu.Unlock()
 	fmt.Printf("[pqc] rotate START peer=%s overlay=%s:%d epoch=%d\n",
-		shortKey(key.PeerPublicKey), peer.OverlayIP, port, st.ActiveEpoch+1)
-	if err := m.doExchangeAndActivate(st, peer.OverlayIP, port, local, key.PeerPublicKey, ModeInplaceRotate, st.ActiveEpoch+1); err != nil {
+		shortKey(key.PeerPublicKey), peer.OverlayIP, port, epoch)
+	if err := m.doExchangeAndActivate(st, peer.OverlayIP, port, local, key.PeerPublicKey, ModeInplaceRotate, epoch); err != nil {
 		fmt.Printf("[pqc] rotate FAILED peer=%s err=%v\n", shortKey(key.PeerPublicKey), err)
+		st.mu.Lock()
 		st.Status = StatusActive
 		st.FailedStage = "rotate"
 		st.NextRotation = NextRotationTime(m.RotationInterval, DefaultRotationJitter)
+		st.mu.Unlock()
 		return
 	}
-	fmt.Printf("[pqc] rotate SUCCESS peer=%s epoch=%d\n", shortKey(key.PeerPublicKey), st.ActiveEpoch)
+	st.mu.Lock()
 	ScheduleAfterSuccess(st, m.RotationInterval)
+	activeEpoch := st.ActiveEpoch
+	st.mu.Unlock()
+	fmt.Printf("[pqc] rotate SUCCESS peer=%s epoch=%d\n", shortKey(key.PeerPublicKey), activeEpoch)
 }
 
 func (m *Manager) doExchangeAndActivate(st *PeerPQState, overlay net.IP, port int, local, peer string, mode string, epoch uint64) error {
@@ -568,7 +758,9 @@ func (m *Manager) doExchangeAndActivate(st *PeerPQState, overlay net.IP, port in
 		return fmt.Errorf("pqc: read capabilities: %w", err)
 	}
 	if capResp.Type != MsgCapabilities {
+		st.mu.Lock()
 		st.Status = StatusLegacy
+		st.mu.Unlock()
 		slog.Info("[pqc] peer not PQ-capable (unexpected msg type)", "type", capResp.Type)
 		return errLegacy
 	}
@@ -581,7 +773,9 @@ func (m *Manager) doExchangeAndActivate(st *PeerPQState, overlay net.IP, port in
 		"suite", remoteCaps.Suite,
 		"version", remoteCaps.Version)
 	if !remoteCaps.Enabled || remoteCaps.Suite != AlgorithmSuite {
+		st.mu.Lock()
 		st.Status = StatusLegacy
+		st.mu.Unlock()
 		slog.Info("[pqc] peer PQ disabled or suite mismatch")
 		return errLegacy
 	}
@@ -592,15 +786,25 @@ func (m *Manager) doExchangeAndActivate(st *PeerPQState, overlay net.IP, port in
 		slog.Warn("[pqc] exchange failed", "err", err)
 		return err
 	}
+	if m.disabled.Load() {
+		keys.Zero()
+		return errLegacy
+	}
+	st.mu.Lock()
 	ApplyNegotiatedKeys(st, keys, exchangeID, epoch, mode)
+	var activateKey *[32]byte
+	if st.ActivateKey != nil {
+		activateKey = clone32(st.ActivateKey[:])
+	}
+	st.mu.Unlock()
 	keys.Zero()
 	slog.Info("[pqc] exchange confirmed — pending PSK ready", "mode", mode, "epoch", epoch)
 
 	// Coordinate activation
-	if st.ActivateKey == nil {
+	if activateKey == nil {
 		return errNoActivateKey
 	}
-	mac := ActivationMAC(st.ActivateKey[:], exchangeID, epoch, mode)
+	mac := ActivationMAC(activateKey[:], exchangeID, epoch, mode)
 	if err := conn.WriteFrame(MsgActivatePrepare, EncodeActivation(ActivationPayload{
 		ExchangeID: exchangeID, Epoch: epoch, Mode: mode, MAC: mac,
 	})); err != nil {
@@ -615,10 +819,17 @@ func (m *Manager) doExchangeAndActivate(st *PeerPQState, overlay net.IP, port in
 		slog.Warn("[pqc] bad activation ack type", "type", ack.Type)
 		return errBadActivate
 	}
+	if m.disabled.Load() {
+		return errLegacy
+	}
 	slog.Info("[pqc] installing PSK into WireGuard", "mode", mode)
 	if err := InstallPending(st, m.WG); err != nil {
 		slog.Warn("[pqc] WireGuard PSK install failed", "err", err)
 		return err
+	}
+	if m.disabled.Load() {
+		_ = m.clearDevicePSK(peer)
+		return errLegacy
 	}
 	_ = conn.WriteFrame(MsgActivateCommit, EncodeActivation(ActivationPayload{
 		ExchangeID: exchangeID, Epoch: epoch, Mode: mode, MAC: mac,
@@ -628,7 +839,10 @@ func (m *Manager) doExchangeAndActivate(st *PeerPQState, overlay net.IP, port in
 		slog.Warn("[pqc] activation verify failed", "err", err)
 		return err
 	}
-	slog.Info("[pqc] activation verified", "peer", shortKey(peer), "epoch", st.ActiveEpoch)
+	st.mu.Lock()
+	activeEpoch := st.ActiveEpoch
+	st.mu.Unlock()
+	slog.Info("[pqc] activation verified", "peer", shortKey(peer), "epoch", activeEpoch)
 	return nil
 }
 
@@ -681,7 +895,7 @@ func (m *Manager) HandleResponderSession(conn *Conn, first Frame, peer ActualPee
 	local, _, _, enabled := m.Peers()
 	fmt.Printf("[pqc] responder session start peer=%s first_type=%d enabled=%v\n",
 		shortKey(peer.PublicKey.String()), first.Type, enabled)
-	if !enabled {
+	if !enabled || m.disabled.Load() {
 		return errLegacy
 	}
 	key := PeerKey{LocalPublicKey: local, PeerPublicKey: peer.PublicKey.String()}
@@ -729,19 +943,26 @@ func (m *Manager) HandleResponderSession(conn *Conn, first Frame, peer ActualPee
 		fmt.Printf("[pqc] responder: unexpected frame type=%d\n", frame.Type)
 		return nil
 	}
+	st.mu.Lock()
 	st.Status = StatusNegotiating
+	st.mu.Unlock()
 	fmt.Printf("[pqc] responder: running X-Wing exchange\n")
 	keys, exchangeID, epoch, err := RunResponderExchange(conn, frame, local, peer.PublicKey.String(), transcriptCaps, m.Replay)
 	if err != nil {
 		fmt.Printf("[pqc] responder exchange FAILED: %v\n", err)
+		st.mu.Lock()
 		st.Status = StatusFailed
+		ScheduleRetry(st)
+		st.mu.Unlock()
 		return err
 	}
+	st.mu.Lock()
 	mode := ModeInitialReset
 	if st.VerifiedProtected || st.InstalledPSK != nil {
 		mode = ModeInplaceRotate
 	}
 	ApplyNegotiatedKeys(st, keys, exchangeID, epoch, mode)
+	st.mu.Unlock()
 	keys.Zero()
 	fmt.Printf("[pqc] responder: exchange ok mode=%s epoch=%d\n", mode, epoch)
 
@@ -758,26 +979,48 @@ func (m *Manager) HandleResponderSession(conn *Conn, first Frame, peer ActualPee
 	if err != nil {
 		return err
 	}
-	if st.ActivateKey == nil || !EqualMAC(act.MAC, ActivationMAC(st.ActivateKey[:], act.ExchangeID, act.Epoch, act.Mode)) {
+	st.mu.Lock()
+	var activateKey *[32]byte
+	if st.ActivateKey != nil {
+		activateKey = clone32(st.ActivateKey[:])
+	}
+	st.mu.Unlock()
+	if activateKey == nil || !EqualMAC(act.MAC, ActivationMAC(activateKey[:], act.ExchangeID, act.Epoch, act.Mode)) {
 		fmt.Printf("[pqc] responder: activate MAC mismatch\n")
 		return errBadActivate
 	}
 	mode = act.Mode
+	st.mu.Lock()
 	st.ActivationMode = mode
+	st.mu.Unlock()
 	_ = conn.WriteFrame(MsgActivateAck, EncodeActivation(act))
+	if m.disabled.Load() {
+		return errLegacy
+	}
 	fmt.Printf("[pqc] responder: installing PSK mode=%s\n", mode)
 	if err := InstallPending(st, m.WG); err != nil {
 		fmt.Printf("[pqc] responder: WG install FAILED: %v\n", err)
 		return err
 	}
+	if m.disabled.Load() {
+		_ = m.clearDevicePSK(peer.PublicKey.String())
+		return errLegacy
+	}
 	_, _ = conn.ReadFrame()
 	if err := WaitAndVerify(st, m.WG); err != nil {
 		fmt.Printf("[pqc] responder: verify FAILED: %v\n", err)
+		st.mu.Lock()
+		ScheduleRetry(st)
+		st.mu.Unlock()
 		return err
 	}
-	fmt.Printf("[pqc] responder SUCCESS peer=%s epoch=%d verified=%v\n",
-		shortKey(peer.PublicKey.String()), st.ActiveEpoch, st.VerifiedProtected)
+	st.mu.Lock()
 	ScheduleAfterSuccess(st, m.RotationInterval)
+	activeEpoch := st.ActiveEpoch
+	verified := st.VerifiedProtected
+	st.mu.Unlock()
+	fmt.Printf("[pqc] responder SUCCESS peer=%s epoch=%d verified=%v\n",
+		shortKey(peer.PublicKey.String()), activeEpoch, verified)
 	return nil
 }
 

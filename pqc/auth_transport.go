@@ -49,7 +49,10 @@ func (a *TransportAuth) AuthorizeInbound(remoteAddr net.Addr, claimedSender, cla
 	if !ok {
 		return ActualPeer{}, errors.New("pqc: source overlay ip not bound to actual peer")
 	}
-	if claimedSender != "" && claimedSender != peer.PublicKey.String() {
+	if claimedSender == "" {
+		return ActualPeer{}, errors.New("pqc: missing claimed sender pubkey")
+	}
+	if claimedSender != peer.PublicKey.String() {
 		return ActualPeer{}, errors.New("pqc: claimed sender pubkey mismatch")
 	}
 	if claimedRecipient != "" && claimedRecipient != a.LocalWGPK {

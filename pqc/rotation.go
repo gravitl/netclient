@@ -72,6 +72,7 @@ func IsIdle(act PeerActivity, idleAfter time.Duration) bool {
 }
 
 // ShouldRotate returns true when the peer is due and eligible.
+// Caller must hold st.mu.
 func ShouldRotate(st *PeerPQState, act PeerActivity, rotateIdle bool) bool {
 	if st == nil || !st.VerifiedProtected || st.Status != StatusActive {
 		return false
@@ -91,7 +92,30 @@ func ShouldRotate(st *PeerPQState, act PeerActivity, rotateIdle bool) bool {
 	return true
 }
 
+// NeedsReverify reports whether an installed PSK still needs handshake verification
+// or a failed/unverified peer should be retried.
+// Caller must hold st.mu.
+func NeedsReverify(st *PeerPQState) bool {
+	if st == nil || st.InFlight {
+		return false
+	}
+	if st.InstalledPSK != nil && !st.VerifiedProtected {
+		if !st.NextRotation.IsZero() && time.Now().Before(st.NextRotation) {
+			return false
+		}
+		return true
+	}
+	if st.Status == StatusFailed || st.Status == StatusRecovering || st.Status == StatusPending {
+		if !st.NextRotation.IsZero() && time.Now().Before(st.NextRotation) {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
 // ScheduleAfterSuccess sets the next rotation deadline.
+// Caller must hold st.mu.
 func ScheduleAfterSuccess(st *PeerPQState, interval time.Duration) {
 	st.LastRotation = time.Now()
 	st.NextRotation = NextRotationTime(interval, DefaultRotationJitter)

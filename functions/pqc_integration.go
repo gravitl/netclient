@@ -16,7 +16,10 @@ import (
 	"golang.org/x/exp/slog"
 )
 
-var pqcProcessInvalidateOnce sync.Once
+var (
+	pqcProcessInvalidateMu sync.Mutex
+	pqcProcessInvalidated  bool
+)
 
 // initPQCManager ensures the process-level PQC singleton exists and is started.
 // Safe to call on internal reinits — state is preserved.
@@ -49,14 +52,7 @@ func initPQCManager(ctx context.Context) {
 	fmt.Printf("[pqc] starting manager rotation=%s\n", m.RotationInterval)
 	m.Start(ctx)
 	m.OnPeersUpdated()
-	pqcProcessInvalidateOnce.Do(func() {
-		peerHosts := map[string]string{}
-		for _, n := range config.GetNodes() {
-			_ = n
-		}
-		fmt.Printf("[pqc] process-start invalidation pass\n")
-		m.OnProcessStartInvalidation(nc.ID.String(), peerHosts)
-	})
+	maybeProcessStartInvalidation(m, nc)
 }
 
 func parseRotationInterval() time.Duration {
@@ -119,6 +115,52 @@ func peerEnablePQCByPubKey() map[string]bool {
 	return out
 }
 
+func peerHostIDsByPubKey() map[string]string {
+	out := make(map[string]string)
+	for pub, ida := range proxyuplink.CachedPeerIDs() {
+		if ida.HostID != "" {
+			out[pub] = ida.HostID
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	info, err := networking.GetPeerInfo()
+	if err != nil {
+		return out
+	}
+	for _, pm := range info.NetworkPeerIDs {
+		for pub, ida := range pm {
+			if ida.HostID == "" {
+				continue
+			}
+			if _, exists := out[pub]; !exists {
+				out[pub] = ida.HostID
+			}
+		}
+	}
+	return out
+}
+
+func maybeProcessStartInvalidation(m *pqc.Manager, nc *config.Config) {
+	if m == nil || nc == nil || !nc.EnablePQC {
+		return
+	}
+	pqcProcessInvalidateMu.Lock()
+	defer pqcProcessInvalidateMu.Unlock()
+	if pqcProcessInvalidated {
+		return
+	}
+	peerHosts := peerHostIDsByPubKey()
+	if len(peerHosts) == 0 {
+		fmt.Printf("[pqc] process-start invalidation deferred: no peer host IDs yet\n")
+		return
+	}
+	pqcProcessInvalidated = true
+	fmt.Printf("[pqc] process-start invalidation pass peers=%d\n", len(peerHosts))
+	m.OnProcessStartInvalidation(nc.ID.String(), peerHosts)
+}
+
 func pqcActivityProvider(peerPubKey string) pqc.PeerActivity {
 	act := pqc.PeerActivity{}
 	hs, err := wireguard.PQCController{}.HandshakeTime(peerPubKey)
@@ -166,6 +208,22 @@ func handlePQCSignal(signal models.Signal) {
 	if m == nil {
 		return
 	}
+	nc := config.Netclient()
+	if nc == nil {
+		return
+	}
+	if signal.ToHostPubKey != "" && signal.ToHostPubKey != nc.PublicKey.String() {
+		slog.Info("pqc ignoring signal for different recipient", "to", signal.ToHostPubKey)
+		return
+	}
+	if signal.ToHostID != "" && signal.ToHostID != nc.ID.String() {
+		slog.Info("pqc ignoring signal for different host id", "to_host", signal.ToHostID)
+		return
+	}
+	if !isPeerExist(signal.FromHostPubKey) {
+		slog.Info("pqc ignoring signal from unknown peer", "from", signal.FromHostPubKey)
+		return
+	}
 	switch signal.Action {
 	case models.PQCInvalidate, models.PQCRecoveryAck, models.PQCRecoveryCommit, models.PQCRecoveryStatus:
 		m.HandleInvalidateSignal(pqc.InvalidateSignal{
@@ -205,6 +263,7 @@ func notifyPQCPeersUpdated() {
 	}
 	fmt.Printf("[pqc] peers updated: scheduling negotiation host_peers=%d\n", len(nc.HostPeers))
 	m.OnPeersUpdated()
+	maybeProcessStartInvalidation(m, nc)
 }
 
 func reapplyPQCAfterIfaceReset() {

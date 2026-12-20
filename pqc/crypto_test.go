@@ -139,11 +139,21 @@ func TestShouldAcceptInvalidation(t *testing.T) {
 	installed := time.Date(2020, 1, 2, 0, 0, 0, 0, time.UTC)
 	st := &PeerPQState{VerifiedProtected: true, InstalledAt: installed}
 	ok, _ := ShouldAcceptInvalidation(st, InvalidateSignal{
-		RecoveryID: "r1",
-		TimeStamp:  time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC).Unix(),
-	}, "inst", time.Date(2020, 1, 3, 0, 0, 0, 0, time.UTC))
+		RecoveryID:     "r1",
+		FromHostPubKey: "peer",
+		ToHostPubKey:   "local",
+		TimeStamp:      time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC).Unix(),
+	}, "inst", "local", time.Date(2020, 1, 3, 0, 0, 0, 0, time.UTC))
 	if ok {
 		t.Fatal("should reject stale invalidate against newer session")
+	}
+	ok, why := ShouldAcceptInvalidation(st, InvalidateSignal{
+		RecoveryID:     "r2",
+		FromHostPubKey: "peer",
+		ToHostPubKey:   "other",
+	}, "inst", "local", time.Date(2020, 1, 3, 0, 0, 0, 0, time.UTC))
+	if ok || why != "recipient_mismatch" {
+		t.Fatalf("should reject wrong recipient, ok=%v why=%s", ok, why)
 	}
 }
 

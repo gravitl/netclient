@@ -41,7 +41,11 @@ func (k PeerKey) String() string {
 }
 
 // PeerPQState is process-local in-memory state for one WG peer relationship.
+// Field access is serialized by mu. Callers must not hold mu across network I/O.
+// WireGuard configure may be done while holding mu only for short device updates.
 type PeerPQState struct {
+	mu sync.Mutex
+
 	Key PeerKey
 
 	VerifiedPSK  *[32]byte
@@ -144,6 +148,10 @@ func (s *Store) Get(key PeerKey) (*PeerPQState, bool) {
 func (s *Store) GetOrCreate(key PeerKey) *PeerPQState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.getOrCreateLocked(key)
+}
+
+func (s *Store) getOrCreateLocked(key PeerKey) *PeerPQState {
 	id := key.String()
 	if st, ok := s.peers[id]; ok {
 		return st
@@ -160,20 +168,60 @@ func (s *Store) GetOrCreate(key PeerKey) *PeerPQState {
 
 func (s *Store) Delete(key PeerKey) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	id := key.String()
-	if st, ok := s.peers[id]; ok {
-		st.ClearSecrets()
-		delete(s.peers, id)
+	st, ok := s.peers[key.String()]
+	if ok {
+		delete(s.peers, key.String())
+	}
+	s.mu.Unlock()
+	if !ok || st == nil {
+		return
+	}
+	st.mu.Lock()
+	st.ClearSecrets()
+	st.mu.Unlock()
+}
+
+// ForEach snapshots peer pointers, then locks each peer while invoking fn.
+// fn must not perform WireGuard or network I/O.
+func (s *Store) ForEach(fn func(*PeerPQState)) {
+	for _, st := range s.snapshotPeers() {
+		st.mu.Lock()
+		fn(st)
+		st.mu.Unlock()
 	}
 }
 
-func (s *Store) ForEach(fn func(*PeerPQState)) {
+func (s *Store) snapshotPeers() []*PeerPQState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	out := make([]*PeerPQState, 0, len(s.peers))
 	for _, st := range s.peers {
-		fn(st)
+		out = append(out, st)
 	}
+	return out
+}
+
+// WithState locks one peer and runs fn. Returns false if the peer is absent.
+func (s *Store) WithState(key PeerKey, fn func(*PeerPQState)) bool {
+	st, ok := s.Get(key)
+	if !ok || st == nil {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	fn(st)
+	return true
+}
+
+// AnyInFlight reports whether any peer currently has an establish/rotate op.
+func (s *Store) AnyInFlight() bool {
+	busy := false
+	s.ForEach(func(st *PeerPQState) {
+		if st.InFlight {
+			busy = true
+		}
+	})
+	return busy
 }
 
 func (s *Store) SnapshotKeys() []PeerKey {
@@ -186,21 +234,14 @@ func (s *Store) SnapshotKeys() []PeerKey {
 	return out
 }
 
-// Lock ordering note: callers must not hold Store.mu across WireGuard configure
-// or network I/O. Per-peer InFlight is guarded under Store.mu briefly.
+// Lock ordering: Store.mu, then PeerPQState.mu. Callers must not hold Store.mu
+// across WireGuard configure or network I/O.
 func (s *Store) TryBeginOp(key PeerKey) (*PeerPQState, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	st := s.peers[key.String()]
-	if st == nil {
-		st = &PeerPQState{
-			Key:             key,
-			Status:          StatusPending,
-			ProtocolVersion: ProtocolVersion,
-			AlgorithmSuite:  AlgorithmSuite,
-		}
-		s.peers[key.String()] = st
-	}
+	st := s.getOrCreateLocked(key)
+	s.mu.Unlock()
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	if st.InFlight {
 		return st, false
 	}
@@ -209,19 +250,24 @@ func (s *Store) TryBeginOp(key PeerKey) (*PeerPQState, bool) {
 }
 
 func (s *Store) EndOp(key PeerKey) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if st := s.peers[key.String()]; st != nil {
-		st.InFlight = false
+	st, ok := s.Get(key)
+	if !ok || st == nil {
+		return
 	}
+	st.mu.Lock()
+	st.InFlight = false
+	st.mu.Unlock()
 }
 
 // InstalledPSKFor returns a copy of the installed PSK for WireGuard merge, or nil.
 func (s *Store) InstalledPSKFor(peerPubKey string, localPubKey string) *[32]byte {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	st := s.peers[PeerKey{LocalPublicKey: localPubKey, PeerPublicKey: peerPubKey}.String()]
-	if st == nil || st.InstalledPSK == nil {
+	st, ok := s.Get(PeerKey{LocalPublicKey: localPubKey, PeerPublicKey: peerPubKey})
+	if !ok || st == nil {
+		return nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.InstalledPSK == nil {
 		return nil
 	}
 	return clone32(st.InstalledPSK[:])

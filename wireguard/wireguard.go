@@ -572,6 +572,12 @@ func hasExplicitEndpoint(ep *net.UDPAddr) bool {
 // temporarily making public func to pass staticchecks
 // this function will be required in future when update node on server is refactored
 func UpdatePeer(p *wgtypes.PeerConfig) error {
+	wgMutex.Lock()
+	defer wgMutex.Unlock()
+	return updatePeerUnlocked(p)
+}
+
+func updatePeerUnlocked(p *wgtypes.PeerConfig) error {
 	config := wgtypes.Config{
 		Peers:        []wgtypes.PeerConfig{*p},
 		ReplacePeers: false,

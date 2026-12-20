@@ -104,9 +104,9 @@ func handlePQFrame(conn net.Conn, br *bufio.Reader, first pqc.Frame) error {
 		Peers:      peers,
 		IfaceAddrs: ifaceAddrs,
 		LookupIngress: func(remoteIP net.IP) (bool, error) {
-			// Require local socket address to be a WG interface address when available.
+			// Fail closed if the WireGuard interface addresses cannot be read.
 			la := pqc.ParseHostPortIP(conn.LocalAddr().String())
-			if len(ifaceAddrs) > 0 && la != nil && !pqc.LocalAddrIsWG(la, ifaceAddrs) {
+			if len(ifaceAddrs) == 0 || la == nil || !pqc.LocalAddrIsWG(la, ifaceAddrs) {
 				return false, nil
 			}
 			// Source must resolve to an actual peer overlay IP (cryptokey routing binding).
@@ -119,18 +119,26 @@ func handlePQFrame(conn net.Conn, br *bufio.Reader, first pqc.Frame) error {
 	claimedRecipient := localWGPK
 	switch first.Type {
 	case pqc.MsgCapabilities:
-		if caps, err := pqc.DecodeCapabilities(first.Payload); err == nil {
-			claimedSender = caps.LocalWGPK
+		caps, err := pqc.DecodeCapabilities(first.Payload)
+		if err != nil || caps.LocalWGPK == "" {
+			return fmt.Errorf("pqc: missing or invalid claimed sender")
 		}
+		claimedSender = caps.LocalWGPK
 	case pqc.MsgExchangeInit:
-		if initMsg, err := pqc.DecodeExchangeInit(first.Payload); err == nil {
-			claimedSender = initMsg.InitiatorWGPK
-			claimedRecipient = initMsg.ResponderWGPK
+		initMsg, err := pqc.DecodeExchangeInit(first.Payload)
+		if err != nil || initMsg.InitiatorWGPK == "" {
+			return fmt.Errorf("pqc: missing or invalid claimed sender")
 		}
+		claimedSender = initMsg.InitiatorWGPK
+		claimedRecipient = initMsg.ResponderWGPK
 	case pqc.MsgStatus:
-		if st, err := pqc.DecodeStatus(first.Payload); err == nil {
-			claimedSender = st.LocalWGPK
+		st, err := pqc.DecodeStatus(first.Payload)
+		if err != nil || st.LocalWGPK == "" {
+			return fmt.Errorf("pqc: missing or invalid claimed sender")
 		}
+		claimedSender = st.LocalWGPK
+	default:
+		return fmt.Errorf("pqc: unsupported inbound frame type %d", first.Type)
 	}
 
 	peer, err := auth.AuthorizeInbound(conn.RemoteAddr(), claimedSender, claimedRecipient)
@@ -229,12 +237,4 @@ func SetPeerEndpoint(peerPubKey string, value cache.EndpointCacheValue) error {
 
 	}
 	return fmt.Errorf("no peer found")
-}
-
-func sendSuccess(c net.Conn) error {
-	_, err := c.Write([]byte(config.Netclient().PublicKey.String())) // send success and then adjust locally to save time
-	if err != nil {
-		return err
-	}
-	return nil
 }

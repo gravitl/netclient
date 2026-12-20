@@ -14,6 +14,12 @@ import (
 type PQCController struct{}
 
 func (PQCController) SnapshotPeer(peerPubKey string) (wgtypes.PeerConfig, error) {
+	wgMutex.Lock()
+	defer wgMutex.Unlock()
+	return snapshotPeerLocked(peerPubKey)
+}
+
+func snapshotPeerLocked(peerPubKey string) (wgtypes.PeerConfig, error) {
 	peer, err := GetPeer(ncutils.GetInterfaceName(), peerPubKey)
 	if err != nil {
 		return wgtypes.PeerConfig{}, err
@@ -30,13 +36,19 @@ func (PQCController) SnapshotPeer(peerPubKey string) (wgtypes.PeerConfig, error)
 		cp := *peer.Endpoint
 		ep = &cp
 	}
-	return wgtypes.PeerConfig{
+	cfg := wgtypes.PeerConfig{
 		PublicKey:                   peer.PublicKey,
 		Endpoint:                    ep,
 		AllowedIPs:                  allowed,
 		ReplaceAllowedIPs:           true,
 		PersistentKeepaliveInterval: ka,
-	}, nil
+	}
+	var zero wgtypes.Key
+	if peer.PresharedKey != zero {
+		k := peer.PresharedKey
+		cfg.PresharedKey = &k
+	}
+	return cfg, nil
 }
 
 func (PQCController) InstallPSKInPlace(peerPubKey string, psk *[32]byte) error {
@@ -53,11 +65,19 @@ func (PQCController) InstallPSKInPlace(peerPubKey string, psk *[32]byte) error {
 }
 
 func (PQCController) ResetPeerWithPSK(snapshot wgtypes.PeerConfig, psk *[32]byte) error {
+	wgMutex.Lock()
+	defer wgMutex.Unlock()
+
+	live, err := snapshotPeerLocked(snapshot.PublicKey.String())
+	if err == nil {
+		snapshot = live
+	}
+
 	remove := snapshot
 	remove.Remove = true
 	remove.UpdateOnly = false
 	remove.PresharedKey = nil
-	if err := UpdatePeer(&remove); err != nil {
+	if err := updatePeerUnlocked(&remove); err != nil {
 		return fmt.Errorf("pqc remove peer: %w", err)
 	}
 	add := snapshot
@@ -65,7 +85,14 @@ func (PQCController) ResetPeerWithPSK(snapshot wgtypes.PeerConfig, psk *[32]byte
 	add.UpdateOnly = false
 	add.ReplaceAllowedIPs = true
 	add.PresharedKey = pqc.PSKKey(psk)
-	if err := UpdatePeer(&add); err != nil {
+	if err := updatePeerUnlocked(&add); err != nil {
+		rollback := snapshot
+		rollback.Remove = false
+		rollback.UpdateOnly = false
+		rollback.ReplaceAllowedIPs = true
+		if rbErr := updatePeerUnlocked(&rollback); rbErr != nil {
+			return fmt.Errorf("pqc add peer: %w (rollback failed: %v)", err, rbErr)
+		}
 		return fmt.Errorf("pqc add peer: %w", err)
 	}
 	return nil

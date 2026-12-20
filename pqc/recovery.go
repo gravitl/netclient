@@ -49,9 +49,16 @@ func RecoveryFresh(expiryUnix, nowUnix int64) bool {
 
 // ShouldAcceptInvalidation decides if a remote invalidate may clear local state.
 // Stale signals must not clear a newer healthy session.
-func ShouldAcceptInvalidation(st *PeerPQState, sig InvalidateSignal, localInstance string, now time.Time) (bool, string) {
+// localWGPK is this host's WireGuard public key and must match the signal recipient.
+func ShouldAcceptInvalidation(st *PeerPQState, sig InvalidateSignal, localInstance, localWGPK string, now time.Time) (bool, string) {
 	if sig.RecoveryID == "" {
 		return false, "missing_recovery_id"
+	}
+	if sig.FromHostPubKey == "" {
+		return false, "missing_sender"
+	}
+	if localWGPK == "" || sig.ToHostPubKey == "" || sig.ToHostPubKey != localWGPK {
+		return false, "recipient_mismatch"
 	}
 	if !RecoveryFresh(sig.ExpiryUnix, now.Unix()) {
 		return false, "expired"
