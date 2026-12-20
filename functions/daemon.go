@@ -150,6 +150,7 @@ func resetDaemonInProcess(cancel context.CancelFunc, wg *sync.WaitGroup) context
 	_ = flow.GetManager().Stop()
 	config.FwClose()
 	checkAndRestoreDefaultGateway()
+	preparePQCDaemonReset()
 	rebuilt := wireguard.BeginIfaceRebuild()
 	closeRoutines([]context.CancelFunc{
 		cancel,
@@ -449,6 +450,9 @@ func startGoRoutines(wg *sync.WaitGroup) context.CancelFunc {
 	}
 	if err := nc.Configure(); err != nil {
 		slog.Error("error configuring netclient interface", "error", err)
+	}
+	if nc := config.Netclient(); nc != nil && nc.EnablePQC {
+		initPQCManager(ctx)
 	}
 	wireguard.SetPeers(true)
 	if config.AnyNodeConnected() {

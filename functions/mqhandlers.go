@@ -282,6 +282,13 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 	// leaving it unaddressed. Repair before peers and exit routes go on.
 	ifaceRepaired := wireguard.EnsureNodeAddrs()
 	wireguard.ClearEndpointCachesForRemovedPeers(peerUpdate.Peers)
+	proxyuplink.UpdatePeerIDs(peerUpdate.PeerIDs)
+	if nc := config.Netclient(); nc != nil {
+		nc.EnablePQC = peerUpdate.Host.EnablePQC
+	}
+	if peerUpdate.Host.EnablePQC {
+		initPQCManager(context.Background())
+	}
 	_ = wireguard.SetPeers(peerUpdate.ReplacePeers)
 	// Start auto-relay handshake grace as soon as peers hit the device — not
 	// after later setAutoRelayNodes / IGW / DNS work, which can add seconds.
@@ -293,7 +300,6 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 	}
 	// Host carries TCP proxy listen settings; apply before uplink reconcile.
 	UpdateHostFromServer(&peerUpdate.Host)
-	proxyuplink.UpdatePeerIDs(peerUpdate.PeerIDs)
 	tcpModeFlipped := maybeRestartForTCPUplink()
 	if !tcpModeFlipped {
 		reconcileTCPUplink(server, peerUpdate.PeerIDs)
@@ -1033,6 +1039,13 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 	config.UpdateHostPeers(pullResponse.Peers)
 	ifaceRepaired := wireguard.EnsureNodeAddrs()
 	wireguard.ClearEndpointCachesForRemovedPeers(pullResponse.Peers)
+	proxyuplink.UpdatePeerIDs(pullResponse.PeerIDs)
+	if nc := config.Netclient(); nc != nil {
+		nc.EnablePQC = pullResponse.Host.EnablePQC
+	}
+	if pullResponse.Host.EnablePQC {
+		initPQCManager(context.Background())
+	}
 	_ = wireguard.SetPeers(pullResponse.ReplacePeers)
 	if pullResponse.ClearAutoRelayThrottle {
 		clearAutoRelaySignalThrottle()
@@ -1045,7 +1058,6 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 	if proxyuplink.ActiveServer() != nil {
 		proxyuplink.RefreshTCPPeerRoutes()
 	}
-	proxyuplink.UpdatePeerIDs(pullResponse.PeerIDs)
 	tcpModeFlipped := maybeRestartForTCPUplink()
 	if !tcpModeFlipped {
 		reconcileTCPUplink(server, pullResponse.PeerIDs)

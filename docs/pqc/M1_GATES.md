@@ -10,8 +10,8 @@
 | 6 | Activation verification confidence | Heuristic | Handshake-after-commit; uncertainty explicit in PROTOCOL.md |
 | 7 | Pending not installed via peer updates | Implemented | MergeInstalledPSKs only |
 | 8 | PQC survives internal reinit | Implemented | Process-level singleton InitManager |
-| 9 | Process restart invalidation | Implemented | PQC_INVALIDATE via signalpeer |
-| 10 | MQTT recovery coordination | Implemented | Metadata-only; residual downgrade documented |
+| 9 | Process restart invalidation | Implemented | WG-wrapped PQC_INVALIDATE on process start and SIGHUP |
+| 10 | First PSK before tunnel | Implemented | Broker AKE; PQC peers held until PSK install |
 | 11 | PSK non-persistence | By design | Memory + WG device only |
 | 12 | Protocol draft for review | docs/pqc/PROTOCOL.md | Pin X-Wing draft-07 |
 

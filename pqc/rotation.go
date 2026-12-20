@@ -105,7 +105,7 @@ func NeedsReverify(st *PeerPQState) bool {
 		}
 		return true
 	}
-	if st.Status == StatusFailed || st.Status == StatusRecovering || st.Status == StatusPending {
+	if st.Status == StatusFailed || st.Status == StatusRecovering || st.Status == StatusPending || st.Status == StatusActivating {
 		if !st.NextRotation.IsZero() && time.Now().Before(st.NextRotation) {
 			return false
 		}

@@ -152,6 +152,9 @@ func handlePQFrame(conn net.Conn, br *bufio.Reader, first pqc.Frame) error {
 	slog.Info("[pqc] inbound authorized",
 		"remote", conn.RemoteAddr().String(),
 		"peer", peer.PublicKey.String())
+	if first.Type != pqc.MsgStatus && !m.HasInstalledPSK(peer.PublicKey.String()) {
+		return fmt.Errorf("pqc: tunnel AKE requires an installed PSK")
+	}
 
 	pqConn := pqc.NewAcceptedConn(conn, br, localWGPK, peer.PublicKey.String())
 	if err := m.HandleResponderSession(pqConn, first, peer); err != nil {

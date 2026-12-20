@@ -54,16 +54,11 @@ func InstallPending(st *PeerPQState, wg WireGuardController) error {
 
 	switch mode {
 	case ModeInitialReset, "":
-		snap, err := wg.SnapshotPeer(peer)
-		if err != nil {
-			st.mu.Lock()
-			st.FailedStage = "snapshot"
-			st.mu.Unlock()
-			return err
-		}
-		if err := wg.ResetPeerWithPSK(snap, pending); err != nil {
+		if err := wg.ConfigurePeerWithPSK(peer, pending); err != nil {
 			st.mu.Lock()
 			st.FailedStage = "peer_reset"
+			st.Status = StatusFailed
+			ScheduleRetry(st)
 			st.mu.Unlock()
 			return err
 		}
@@ -71,6 +66,8 @@ func InstallPending(st *PeerPQState, wg WireGuardController) error {
 		if err := wg.InstallPSKInPlace(peer, pending); err != nil {
 			st.mu.Lock()
 			st.FailedStage = "inplace_install"
+			st.Status = StatusFailed
+			ScheduleRetry(st)
 			st.mu.Unlock()
 			return err
 		}

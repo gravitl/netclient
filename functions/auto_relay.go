@@ -143,7 +143,7 @@ func processPeerSignal(signal models.Signal) {
 	// PQC recovery/invalidation uses ExpiryUnix and must not use the short
 	// auto-relay freshness window.
 	switch signal.Action {
-	case models.PQCInvalidate, models.PQCRecoveryAck, models.PQCRecoveryCommit, models.PQCRecoveryStatus:
+	case models.PQCInvalidate, models.PQCExchange:
 		handlePQCSignal(signal)
 		return
 	}

@@ -9,7 +9,7 @@ import (
 
 // RunInitiatorExchange performs the initiator side of the hybrid AKE over conn.
 // Transcript binding uses a shared (role-neutral) encoding; roles are bound in confirm tags.
-func RunInitiatorExchange(conn *Conn, localWGPK, peerWGPK string, epoch uint64, caps []byte, replay *ReplaySeen) (DerivedKeys, []byte, error) {
+func RunInitiatorExchange(conn FrameIO, localWGPK, peerWGPK string, epoch uint64, caps []byte, replay *ReplaySeen) (DerivedKeys, []byte, error) {
 	var zeroKeys DerivedKeys
 	exchangeID := make([]byte, exchangeIDLen)
 	if _, err := io.ReadFull(rand.Reader, exchangeID); err != nil {
@@ -88,7 +88,7 @@ func RunInitiatorExchange(conn *Conn, localWGPK, peerWGPK string, epoch uint64, 
 }
 
 // RunResponderExchange performs the responder side given an already-read init frame.
-func RunResponderExchange(conn *Conn, initFrame Frame, localWGPK, peerWGPK string, caps []byte, replay *ReplaySeen) (DerivedKeys, []byte, uint64, error) {
+func RunResponderExchange(conn FrameIO, initFrame Frame, localWGPK, peerWGPK string, caps []byte, replay *ReplaySeen) (DerivedKeys, []byte, uint64, error) {
 	var zeroKeys DerivedKeys
 	if initFrame.Type != MsgExchangeInit {
 		return zeroKeys, nil, 0, errors.New("pqc: expected exchange init")

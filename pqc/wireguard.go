@@ -16,6 +16,11 @@ type WireGuardController interface {
 	// ResetPeerWithPSK removes and re-adds a single peer with the given PSK.
 	// If psk is nil, the peer is re-added without a PSK (classical).
 	ResetPeerWithPSK(snapshot wgtypes.PeerConfig, psk *[32]byte) error
+	// ConfigurePeerWithPSK adds or replaces a peer with the given PSK.
+	// Used when the peer is not yet on the device because first PSK is held.
+	ConfigurePeerWithPSK(peerPubKey string, psk *[32]byte) error
+	// RemovePeer deletes a peer from the device without re-adding it.
+	RemovePeer(peerPubKey string) error
 	// HandshakeTime returns LastHandshakeTime for the peer.
 	HandshakeTime(peerPubKey string) (time.Time, error)
 	// ReceiveBytes returns cumulative rx bytes if available.

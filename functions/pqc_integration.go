@@ -2,6 +2,7 @@ package functions
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"sync"
@@ -19,17 +20,22 @@ import (
 var (
 	pqcProcessInvalidateMu sync.Mutex
 	pqcProcessInvalidated  bool
+	pqcDaemonResetPending  bool
 )
 
 // initPQCManager ensures the process-level PQC singleton exists and is started.
 // Safe to call on internal reinits — state is preserved.
 func initPQCManager(ctx context.Context) {
+	wireguard.SetPQCRemoteEnabledLookup(func(peerPubKey string) bool {
+		return peerEnablePQCByPubKey()[peerPubKey]
+	})
 	m := pqc.InitManager(
 		wireguard.PQCController{},
 		publishPQCInvalidate,
 		pqcPeerProvider,
 		pqcActivityProvider,
 	)
+	m.PublishFrame = publishPQCFrame
 	nc := config.Netclient()
 	if nc == nil {
 		fmt.Printf("[pqc] init skipped: no netclient config\n")
@@ -53,6 +59,7 @@ func initPQCManager(ctx context.Context) {
 	m.Start(ctx)
 	m.OnPeersUpdated()
 	maybeProcessStartInvalidation(m, nc)
+	maybeDaemonResetInvalidation(m, nc)
 }
 
 func parseRotationInterval() time.Duration {
@@ -161,6 +168,35 @@ func maybeProcessStartInvalidation(m *pqc.Manager, nc *config.Config) {
 	m.OnProcessStartInvalidation(nc.ID.String(), peerHosts)
 }
 
+func maybeDaemonResetInvalidation(m *pqc.Manager, nc *config.Config) {
+	if m == nil || nc == nil || !nc.EnablePQC {
+		return
+	}
+	pqcProcessInvalidateMu.Lock()
+	defer pqcProcessInvalidateMu.Unlock()
+	if !pqcDaemonResetPending {
+		return
+	}
+	peerHosts := peerHostIDsByPubKey()
+	if len(peerHosts) == 0 {
+		fmt.Printf("[pqc] daemon-reset invalidation deferred: no peer host IDs yet\n")
+		return
+	}
+	pqcDaemonResetPending = false
+	fmt.Printf("[pqc] daemon-reset invalidation pass peers=%d\n", len(peerHosts))
+	m.SendInvalidation(nc.ID.String(), peerHosts, pqc.ReasonDaemonReset)
+}
+
+func preparePQCDaemonReset() {
+	pqcProcessInvalidateMu.Lock()
+	pqcDaemonResetPending = true
+	pqcProcessInvalidateMu.Unlock()
+	if m := pqc.GetManager(); m != nil {
+		m.Stop()
+		m.ResetForDaemonRestart()
+	}
+}
+
 func pqcActivityProvider(peerPubKey string) pqc.PeerActivity {
 	act := pqc.PeerActivity{}
 	hs, err := wireguard.PQCController{}.HandshakeTime(peerPubKey)
@@ -169,7 +205,6 @@ func pqcActivityProvider(peerPubKey string) pqc.PeerActivity {
 		return act
 	}
 	act.LastHandshake = hs
-	// App counters not wired yet; IsIdle falls back to LastHandshake.
 	act.LastAppRx = time.Time{}
 	act.LastAppTx = time.Time{}
 	if hs.IsZero() || time.Since(hs) >= 3*time.Minute {
@@ -179,26 +214,52 @@ func pqcActivityProvider(peerPubKey string) pqc.PeerActivity {
 }
 
 func publishPQCInvalidate(sig pqc.InvalidateSignal) error {
+	inner, err := json.Marshal(sig)
+	if err != nil {
+		return err
+	}
+	return publishWrappedPQCSignal(sig.ToHostPubKey, models.PQCInvalidate, inner)
+}
+
+func publishPQCFrame(peerPubKey string, frame pqc.Frame) error {
+	raw, err := pqc.EncodeFrame(frame.Type, frame.Payload)
+	if err != nil {
+		return err
+	}
+	return publishWrappedPQCSignal(peerPubKey, models.PQCExchange, raw)
+}
+
+func publishWrappedPQCSignal(peerPubKey string, action models.SignalAction, inner []byte) error {
+	nc := config.Netclient()
 	server := config.GetServer(config.CurrServer)
-	if server == nil {
+	if nc == nil || server == nil {
 		return nil
 	}
+	peerPub, err := localPeerPublicKey(peerPubKey)
+	if err != nil {
+		return err
+	}
+	wrapped, err := pqc.WrapSignalPayload(nc.PrivateKey[:], peerPub[:], nc.PublicKey.String(), peerPubKey, string(action), inner)
+	if err != nil {
+		return err
+	}
+	route, ok := peerRouteByPubKey(peerPubKey)
+	if !ok {
+		return fmt.Errorf("pqc: no local route for peer %s", peerPubKey)
+	}
+	fromNodeID, toNodeID, network := localAndPeerNodeIDs(route)
 	signal := models.Signal{
 		Server:         server.Name,
-		FromHostPubKey: sig.FromHostPubKey,
-		ToHostPubKey:   sig.ToHostPubKey,
-		FromHostID:     sig.FromHostID,
-		ToHostID:       sig.ToHostID,
-		FromNodeID:     sig.FromNodeID,
-		ToNodeID:       sig.ToNodeID,
-		NetworkID:      sig.NetworkID,
-		Action:         models.SignalAction(sig.Action),
-		TimeStamp:      sig.TimeStamp,
-		InstanceID:     sig.InstanceID,
-		RecoveryID:     sig.RecoveryID,
-		Reason:         sig.Reason,
-		KeyEpoch:       sig.KeyEpoch,
-		ExpiryUnix:     sig.ExpiryUnix,
+		FromHostPubKey: nc.PublicKey.String(),
+		ToHostPubKey:   peerPubKey,
+		FromHostID:     nc.ID.String(),
+		ToHostID:       route.HostID,
+		FromNodeID:     fromNodeID,
+		ToNodeID:       toNodeID,
+		NetworkID:      network,
+		Action:         action,
+		TimeStamp:      time.Now().Unix(),
+		Payload:        wrapped,
 	}
 	return publishPeerSignal(signal)
 }
@@ -209,7 +270,7 @@ func handlePQCSignal(signal models.Signal) {
 		return
 	}
 	nc := config.Netclient()
-	if nc == nil {
+	if nc == nil || !nc.EnablePQC {
 		return
 	}
 	if signal.ToHostPubKey != "" && signal.ToHostPubKey != nc.PublicKey.String() {
@@ -220,28 +281,47 @@ func handlePQCSignal(signal models.Signal) {
 		slog.Info("pqc ignoring signal for different host id", "to_host", signal.ToHostID)
 		return
 	}
-	if !isPeerExist(signal.FromHostPubKey) {
+	if !isKnownLocalPeer(signal.FromHostPubKey) {
 		slog.Info("pqc ignoring signal from unknown peer", "from", signal.FromHostPubKey)
 		return
 	}
+	if !peerEnablePQCByPubKey()[signal.FromHostPubKey] {
+		slog.Info("pqc ignoring signal from non-PQC peer", "from", signal.FromHostPubKey)
+		return
+	}
+	if signal.Payload == "" {
+		slog.Info("pqc ignoring cleartext signal", "action", signal.Action)
+		return
+	}
+	peerPub, err := localPeerPublicKey(signal.FromHostPubKey)
+	if err != nil {
+		slog.Info("pqc ignoring signal: peer key lookup failed", "from", signal.FromHostPubKey, "err", err)
+		return
+	}
+	inner, err := pqc.UnwrapSignalPayload(nc.PrivateKey[:], peerPub[:], signal.FromHostPubKey, nc.PublicKey.String(), string(signal.Action), signal.Payload)
+	if err != nil {
+		slog.Info("pqc ignoring signal: unwrap failed", "from", signal.FromHostPubKey, "err", err)
+		return
+	}
 	switch signal.Action {
-	case models.PQCInvalidate, models.PQCRecoveryAck, models.PQCRecoveryCommit, models.PQCRecoveryStatus:
-		m.HandleInvalidateSignal(pqc.InvalidateSignal{
-			Action:         string(signal.Action),
-			FromHostID:     signal.FromHostID,
-			ToHostID:       signal.ToHostID,
-			FromHostPubKey: signal.FromHostPubKey,
-			ToHostPubKey:   signal.ToHostPubKey,
-			FromNodeID:     signal.FromNodeID,
-			ToNodeID:       signal.ToNodeID,
-			NetworkID:      string(signal.NetworkID),
-			InstanceID:     signal.InstanceID,
-			RecoveryID:     signal.RecoveryID,
-			Reason:         signal.Reason,
-			KeyEpoch:       signal.KeyEpoch,
-			ExpiryUnix:     signal.ExpiryUnix,
-			TimeStamp:      signal.TimeStamp,
-		})
+	case models.PQCInvalidate:
+		var sig pqc.InvalidateSignal
+		if err := json.Unmarshal(inner, &sig); err != nil {
+			slog.Info("pqc ignoring invalidate: bad inner payload", "err", err)
+			return
+		}
+		sig.FromHostPubKey = signal.FromHostPubKey
+		sig.ToHostPubKey = nc.PublicKey.String()
+		sig.FromHostID = signal.FromHostID
+		sig.ToHostID = signal.ToHostID
+		m.HandleInvalidateSignal(sig)
+	case models.PQCExchange:
+		frame, _, err := pqc.DecodeFrame(inner)
+		if err != nil {
+			slog.Info("pqc ignoring exchange: bad frame", "err", err)
+			return
+		}
+		m.HandleSignalFrame(signal.FromHostPubKey, frame)
 	default:
 		slog.Debug("pqc ignoring signal action", "action", signal.Action)
 	}
@@ -264,6 +344,7 @@ func notifyPQCPeersUpdated() {
 	fmt.Printf("[pqc] peers updated: scheduling negotiation host_peers=%d\n", len(nc.HostPeers))
 	m.OnPeersUpdated()
 	maybeProcessStartInvalidation(m, nc)
+	maybeDaemonResetInvalidation(m, nc)
 }
 
 func reapplyPQCAfterIfaceReset() {
@@ -271,6 +352,56 @@ func reapplyPQCAfterIfaceReset() {
 		slog.Info("[pqc] reapplying installed PSKs after iface reset")
 		m.ReapplyInstalledPSKs()
 	}
+}
+
+func isKnownLocalPeer(peerKey string) bool {
+	if peerKey == "" {
+		return false
+	}
+	for _, p := range config.HostPeersSnapshot() {
+		if !p.Remove && p.PublicKey.String() == peerKey {
+			return true
+		}
+	}
+	_, ok := proxyuplink.CachedPeerIDs()[peerKey]
+	return ok
+}
+
+func localPeerPublicKey(peerKey string) ([32]byte, error) {
+	var zero [32]byte
+	for _, p := range config.HostPeersSnapshot() {
+		if p.PublicKey.String() == peerKey {
+			return p.PublicKey, nil
+		}
+	}
+	return zero, fmt.Errorf("peer %s not in local peer table", peerKey)
+}
+
+func peerRouteByPubKey(peerKey string) (models.IDandAddr, bool) {
+	if ida, ok := proxyuplink.CachedPeerIDs()[peerKey]; ok {
+		return ida, ida.HostID != "" && ida.ID != ""
+	}
+	info, err := networking.GetPeerInfo()
+	if err != nil {
+		return models.IDandAddr{}, false
+	}
+	for _, pm := range info.NetworkPeerIDs {
+		if ida, ok := pm[peerKey]; ok {
+			return ida, ida.HostID != "" && ida.ID != ""
+		}
+	}
+	return models.IDandAddr{}, false
+}
+
+func localAndPeerNodeIDs(route models.IDandAddr) (fromNodeID, toNodeID, network string) {
+	toNodeID = route.ID
+	network = route.Network
+	for _, n := range config.GetNodes() {
+		if network == "" || n.Network == network {
+			return n.ID.String(), toNodeID, network
+		}
+	}
+	return "", toNodeID, network
 }
 
 // used to satisfy imports if overlay helpers needed

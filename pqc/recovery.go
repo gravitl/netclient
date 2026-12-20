@@ -9,6 +9,7 @@ import (
 // Recovery reasons for MQTT invalidation (non-secret).
 const (
 	ReasonProcessRestart = "PROCESS_RESTART"
+	ReasonDaemonReset    = "DAEMON_RESET"
 	ReasonPSKDesync      = "PSK_DESYNC"
 	ReasonDisablePQC     = "DISABLE_PQC"
 	ReasonCompromise     = "SUSPECTED_COMPROMISE"

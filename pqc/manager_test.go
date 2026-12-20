@@ -28,8 +28,10 @@ func (f *fakeWG) ResetPeerWithPSK(wgtypes.PeerConfig, *[32]byte) error {
 	f.cleared++
 	return nil
 }
-func (f *fakeWG) HandshakeTime(string) (time.Time, error) { return time.Now(), nil }
-func (f *fakeWG) ReceiveBytes(string) (int64, error)      { return 0, nil }
+func (f *fakeWG) ConfigurePeerWithPSK(string, *[32]byte) error { return nil }
+func (f *fakeWG) RemovePeer(string) error                      { f.cleared++; return nil }
+func (f *fakeWG) HandshakeTime(string) (time.Time, error)      { return time.Now(), nil }
+func (f *fakeWG) ReceiveBytes(string) (int64, error)           { return 0, nil }
 
 func TestDiscardPeerPQKeepsStateWhenClearFails(t *testing.T) {
 	local, err := wgtypes.GeneratePrivateKey()
@@ -94,6 +96,32 @@ func TestDiscardPeerPQDeletesStateWhenClearSucceeds(t *testing.T) {
 	}
 	if wg.cleared != 1 {
 		t.Fatalf("cleared = %d", wg.cleared)
+	}
+}
+
+func TestHoldPeersWithoutPSKOmitsUninstalledPeerOnReplace(t *testing.T) {
+	local, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{
+		Store: NewStore(),
+		Peers: func() (string, []ActualPeer, int, bool) {
+			return local.PublicKey().String(), []ActualPeer{{
+				PublicKey: peer.PublicKey(),
+				EnablePQC: true,
+			}}, 51821, true
+		},
+	}
+	out := m.HoldPeersWithoutPSK(local.PublicKey().String(), []wgtypes.PeerConfig{{
+		PublicKey: peer.PublicKey(),
+	}}, true, nil)
+	if len(out) != 0 {
+		t.Fatalf("expected PQC peer to be held, got %d peers", len(out))
 	}
 }
 

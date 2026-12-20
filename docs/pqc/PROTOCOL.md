@@ -12,13 +12,22 @@
 
 ## Transport
 
-- Existing Netclient TCP metrics server (default port 51821).
-- Legacy behaviour preserved: server writes local WG pubkey immediately.
-- PQ frames follow optionally: magic `NM-PQC/1` | type | u32be length | payload.
+- **First PSK / recovery re-establish:** existing `SignalHost` path (MQTT or HTTP fallback). Outer hop uses host-server traffic keys. Inner PQ frames are AEAD-wrapped with the peers’ WireGuard keys so the server only relays ciphertext.
+- **Rotation:** existing Netclient TCP metrics server (default port 51821) over the WireGuard tunnel.
+- Legacy metrics behaviour preserved: server writes local WG pubkey immediately.
+- PQ frames: magic `NM-PQC/1` | type | u32be length | payload.
+
+Path selection: no installed PSK → broker signal; existing PSK → tunnel.
 
 ## Authorization
 
-PQ requests must:
+Broker-signal PQ messages must:
+
+1. Come from a locally known peer (`HostPeers` / cached peer IDs).
+2. Decrypt with the local WireGuard private key and that peer’s public key.
+3. Bind sender pubkey, recipient pubkey, and action in the AEAD associated data.
+
+Tunnel PQ requests must:
 
 1. Traverse the WireGuard interface (local address is a WG iface address when available).
 2. Resolve source overlay IP to an **actual** WG peer’s assigned host route (`/32` or `/128`), not arbitrary AllowedIPs.
@@ -52,17 +61,18 @@ Confirm tags: `HMAC(confirm_key, exchange_id \|\| role \|\| initiatorWG \|\| res
 
 ## Activation
 
-- Initial: individual peer remove+add with PSK.
+- Initial: PQC peers are withheld from WireGuard until the first PSK is installed, then the peer is added with that PSK.
 - Rotation: in-place PSK update (`UpdateOnly`).
 - Phases: Negotiated → Installed → Verified (handshake-after-commit heuristic; WG APIs do not expose PSK epoch).
 
 ## Recovery
 
-MQTT `PQC_INVALIDATE` / recovery actions carry metadata only (no KEM/PSK material).  
-Authenticated via host JWT `signalpeer` binding.
+WG-wrapped `PQC_INVALIDATE` carries metadata only (no KEM/PSK material).  
+Sent on process start and in-process daemon reset (`SIGHUP`), and only to peers with `EnablePQC`.
 
 ## Threat model summary
 
 - Passive HNDL after Verified: protected by ML-KEM-derived PSK.
-- Classical traffic before Verified / during recovery: exposed (Phase 1 accepted).
-- Management/MQTT compromise: residual downgrade risk (can authorize invalidation).
+- First PSK is installed before the WireGuard peer is configured, so the first handshake uses the hybrid PSK.
+- Server compromise cannot read or forge WG-wrapped PQC signals; it can still drop or delay them.
+- Handshake-after-commit verification does not cryptographically prove which PSK epoch produced the handshake.

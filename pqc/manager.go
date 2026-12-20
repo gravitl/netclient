@@ -17,6 +17,9 @@ import (
 // SignalPublisher sends MQTT recovery/invalidation metadata (no secrets).
 type SignalPublisher func(sig InvalidateSignal) error
 
+// FramePublisher sends one WG-wrapped PQ frame to a peer over the broker.
+type FramePublisher func(peerPubKey string, frame Frame) error
+
 // ActivityFunc returns peer activity for rotation scheduling.
 type ActivityFunc func(peerPubKey string) PeerActivity
 
@@ -28,13 +31,17 @@ type PeerProvider func() (localWGPK string, peers []ActualPeer, metricsPort int,
 type Manager struct {
 	mu sync.Mutex
 
-	InstanceID string
-	Store      *Store
-	Replay     *ReplaySeen
-	WG         WireGuardController
-	Publish    SignalPublisher
-	Activity   ActivityFunc
-	Peers      PeerProvider
+	InstanceID   string
+	Store        *Store
+	Replay       *ReplaySeen
+	WG           WireGuardController
+	Publish      SignalPublisher
+	PublishFrame FramePublisher
+	Activity     ActivityFunc
+	Peers        PeerProvider
+
+	signalMu    sync.Mutex
+	signalPipes map[string]*SignalPipe
 
 	RotationInterval time.Duration
 	RotateIdle       bool
@@ -73,6 +80,9 @@ func InitManager(wgCtrl WireGuardController, publish SignalPublisher, peers Peer
 		if publish != nil {
 			global.Publish = publish
 		}
+		if global.signalPipes == nil {
+			global.signalPipes = make(map[string]*SignalPipe)
+		}
 		if peers != nil {
 			global.Peers = peers
 		}
@@ -91,6 +101,7 @@ func InitManager(wgCtrl WireGuardController, publish SignalPublisher, peers Peer
 		Publish:          publish,
 		Peers:            peers,
 		Activity:         activity,
+		signalPipes:      make(map[string]*SignalPipe),
 		RotationInterval: DefaultRotationInterval,
 		Workers:          DefaultWorkerCount,
 	}
@@ -162,6 +173,84 @@ func (m *Manager) MergePeersForConfigure(localWGPK string, peers []wgtypes.PeerC
 		})
 	}
 	return out
+}
+
+// HoldPeersWithoutPSK omits or removes PQC peers that do not yet have an installed PSK.
+// Stored HostPeers are left unchanged; this only affects the WireGuard apply copy.
+func (m *Manager) HoldPeersWithoutPSK(localWGPK string, peers []wgtypes.PeerConfig, replace bool, live map[string]wgtypes.Peer) []wgtypes.PeerConfig {
+	if m == nil {
+		return peers
+	}
+	_, actual, _, enabled := m.Peers()
+	if !enabled {
+		return peers
+	}
+	pqcPeers := make(map[string]ActualPeer, len(actual))
+	for _, p := range actual {
+		if p.EnablePQC && !p.HasExternalPSK && !p.Remove {
+			pqcPeers[p.PublicKey.String()] = p
+		}
+	}
+	out := make([]wgtypes.PeerConfig, 0, len(peers))
+	for _, peer := range peers {
+		pub := peer.PublicKey.String()
+		if peer.Remove {
+			out = append(out, peer)
+			continue
+		}
+		if _, ok := pqcPeers[pub]; !ok {
+			out = append(out, peer)
+			continue
+		}
+		if m.Store.InstalledPSKFor(pub, localWGPK) != nil {
+			out = append(out, peer)
+			continue
+		}
+		if !replace {
+			if _, onDevice := live[pub]; onDevice {
+				removed := peer
+				removed.Remove = true
+				out = append(out, removed)
+			}
+		}
+	}
+	return out
+}
+
+// ResetForDaemonRestart clears in-memory PQC secrets after an in-process daemon reset.
+func (m *Manager) ResetForDaemonRestart() {
+	if m == nil {
+		return
+	}
+	id := make([]byte, 16)
+	_, _ = rand.Read(id)
+	m.InstanceID = hex.EncodeToString(id)
+	m.signalMu.Lock()
+	for peer, pipe := range m.signalPipes {
+		pipe.Close()
+		delete(m.signalPipes, peer)
+	}
+	m.signalMu.Unlock()
+	m.Store.ForEach(func(st *PeerPQState) {
+		st.mu.Lock()
+		st.ClearSecrets()
+		st.Status = StatusPending
+		st.VerifiedProtected = false
+		st.Activation = PhaseNone
+		st.mu.Unlock()
+	})
+}
+
+// HasInstalledPSK reports whether a dynamic PQC PSK is currently installed.
+func (m *Manager) HasInstalledPSK(peerPubKey string) bool {
+	if m == nil || m.Peers == nil {
+		return false
+	}
+	local, _, _, enabled := m.Peers()
+	if !enabled {
+		return false
+	}
+	return m.Store.InstalledPSKFor(peerPubKey, local) != nil
 }
 
 // OnPeersUpdated schedules establishment for new actual peers and cleans removed ones.
@@ -308,7 +397,15 @@ func (m *Manager) clearDevicePSK(peerPubKey string) error {
 	}
 	snap, err := m.WG.SnapshotPeer(peerPubKey)
 	if err != nil {
-		return err
+		return nil
+	}
+	enabled := false
+	if m.Peers != nil {
+		_, _, _, enabled = m.Peers()
+	}
+	if enabled {
+		// Keep PQC pairs off the device until the next PSK is installed.
+		return m.WG.RemovePeer(peerPubKey)
 	}
 	return m.WG.ResetPeerWithPSK(snap, nil)
 }
@@ -322,6 +419,11 @@ func shortKey(s string) string {
 
 // OnProcessStartInvalidation sends MQTT invalidate to peers when state was lost.
 func (m *Manager) OnProcessStartInvalidation(hostID string, peerHostIDs map[string]string) {
+	m.SendInvalidation(hostID, peerHostIDs, ReasonProcessRestart)
+}
+
+// SendInvalidation sends WG-wrapped invalidate metadata to PQC-enabled peers.
+func (m *Manager) SendInvalidation(hostID string, peerHostIDs map[string]string, reason string) {
 	if m.Publish == nil {
 		return
 	}
@@ -329,8 +431,11 @@ func (m *Manager) OnProcessStartInvalidation(hostID string, peerHostIDs map[stri
 	if !enabled {
 		return
 	}
+	if reason == "" {
+		reason = ReasonProcessRestart
+	}
 	for _, p := range peers {
-		if p.Remove {
+		if p.Remove || !p.EnablePQC || p.HasExternalPSK {
 			continue
 		}
 		toHost := peerHostIDs[p.PublicKey.String()]
@@ -345,7 +450,7 @@ func (m *Manager) OnProcessStartInvalidation(hostID string, peerHostIDs map[stri
 			ToHostPubKey:   p.PublicKey.String(),
 			InstanceID:     m.InstanceID,
 			RecoveryID:     NewRecoveryID(),
-			Reason:         ReasonProcessRestart,
+			Reason:         reason,
 			ExpiryUnix:     time.Now().Add(5 * time.Minute).Unix(),
 			TimeStamp:      time.Now().Unix(),
 		}
@@ -591,7 +696,7 @@ func (m *Manager) establishPeer(key PeerKey) {
 	}
 	defer m.Store.EndOp(key)
 
-	local, peers, port, enabled := m.Peers()
+	local, peers, _, enabled := m.Peers()
 	if !enabled || m.disabled.Load() {
 		fmt.Printf("[pqc] establish aborted: disabled\n")
 		st.mu.Lock()
@@ -608,18 +713,14 @@ func (m *Manager) establishPeer(key PeerKey) {
 			break
 		}
 	}
-	if !found || peer.OverlayIP == nil {
+	if !found || peer.Remove || !peer.EnablePQC {
 		st.mu.Lock()
 		st.Status = StatusFailed
-		st.FailedStage = "no_overlay"
+		st.FailedStage = "peer_missing"
 		ScheduleRetry(st)
 		st.mu.Unlock()
-		fmt.Printf("[pqc] establish FAILED no_overlay peer=%s found=%v overlay=%v\n",
-			shortKey(key.PeerPublicKey), found, peer.OverlayIP)
-		slog.Warn("[pqc] establish failed: peer missing or no overlay IP",
-			"peer", shortKey(key.PeerPublicKey),
-			"found", found,
-			"overlay", peer.OverlayIP)
+		fmt.Printf("[pqc] establish FAILED peer missing peer=%s found=%v\n",
+			shortKey(key.PeerPublicKey), found)
 		return
 	}
 	if !SelectInitiator(local, key.PeerPublicKey) {
@@ -627,21 +728,15 @@ func (m *Manager) establishPeer(key PeerKey) {
 		st.Status = StatusPending
 		ScheduleRetry(st)
 		st.mu.Unlock()
-		fmt.Printf("[pqc] not initiator — probing peer=%s overlay=%s:%d\n",
-			shortKey(key.PeerPublicKey), peer.OverlayIP, port)
-		if err := m.probeCapabilities(peer.OverlayIP, port, key.PeerPublicKey, local, true); err != nil {
-			fmt.Printf("[pqc] negotiate probe FAILED: %v\n", err)
-			slog.Warn("[pqc] negotiate probe failed", "peer", shortKey(key.PeerPublicKey), "err", err)
-		}
+		fmt.Printf("[pqc] not initiator — waiting for signal AKE peer=%s\n", shortKey(key.PeerPublicKey))
 		return
 	}
 	st.mu.Lock()
 	st.Status = StatusNegotiating
 	epoch := st.ActiveEpoch + 1
 	st.mu.Unlock()
-	fmt.Printf("[pqc] establish START initiator peer=%s overlay=%s:%d\n",
-		shortKey(key.PeerPublicKey), peer.OverlayIP, port)
-	if err := m.doExchangeAndActivate(st, peer.OverlayIP, port, local, key.PeerPublicKey, ModeInitialReset, epoch); err != nil {
+	fmt.Printf("[pqc] establish START initiator peer=%s via broker signal\n", shortKey(key.PeerPublicKey))
+	if err := m.doSignalExchangeAndActivate(st, local, key.PeerPublicKey, ModeInitialReset, epoch); err != nil {
 		fmt.Printf("[pqc] establish FAILED peer=%s err=%v\n", shortKey(key.PeerPublicKey), err)
 		slog.Warn("[pqc] establish failed", "peer", shortKey(key.PeerPublicKey), "err", err)
 		st.mu.Lock()
@@ -739,7 +834,20 @@ func (m *Manager) doExchangeAndActivate(st *PeerPQState, overlay net.IP, port in
 	}
 	defer conn.Close()
 	fmt.Printf("[pqc] metrics TCP connected peer=%s\n", shortKey(peer))
+	return m.runExchangeAndActivate(st, conn, local, peer, mode, epoch)
+}
 
+func (m *Manager) doSignalExchangeAndActivate(st *PeerPQState, local, peer string, mode string, epoch uint64) error {
+	pipe, err := m.openSignalPipe(peer)
+	if err != nil {
+		return err
+	}
+	defer m.closeSignalPipe(peer, pipe)
+	fmt.Printf("[pqc] broker signal AKE start peer=%s\n", shortKey(peer))
+	return m.runExchangeAndActivate(st, pipe, local, peer, mode, epoch)
+}
+
+func (m *Manager) runExchangeAndActivate(st *PeerPQState, conn FrameIO, local, peer string, mode string, epoch uint64) error {
 	caps := EncodeCapabilities(CapabilitiesPayload{
 		Version:    ProtocolVersion,
 		Suite:      AlgorithmSuite,
@@ -892,6 +1000,10 @@ func mustPeers(m *Manager) []ActualPeer {
 
 // HandleResponderSession runs responder AKE + activation on an existing PQ conn.
 func (m *Manager) HandleResponderSession(conn *Conn, first Frame, peer ActualPeer) error {
+	return m.handleResponderSession(conn, first, peer)
+}
+
+func (m *Manager) handleResponderSession(conn FrameIO, first Frame, peer ActualPeer) error {
 	local, _, _, enabled := m.Peers()
 	fmt.Printf("[pqc] responder session start peer=%s first_type=%d enabled=%v\n",
 		shortKey(peer.PublicKey.String()), first.Type, enabled)
@@ -1000,6 +1112,10 @@ func (m *Manager) HandleResponderSession(conn *Conn, first Frame, peer ActualPee
 	fmt.Printf("[pqc] responder: installing PSK mode=%s\n", mode)
 	if err := InstallPending(st, m.WG); err != nil {
 		fmt.Printf("[pqc] responder: WG install FAILED: %v\n", err)
+		st.mu.Lock()
+		st.Status = StatusFailed
+		ScheduleRetry(st)
+		st.mu.Unlock()
 		return err
 	}
 	if m.disabled.Load() {
@@ -1022,6 +1138,86 @@ func (m *Manager) HandleResponderSession(conn *Conn, first Frame, peer ActualPee
 	fmt.Printf("[pqc] responder SUCCESS peer=%s epoch=%d verified=%v\n",
 		shortKey(peer.PublicKey.String()), activeEpoch, verified)
 	return nil
+}
+
+// HandleSignalFrame processes one decrypted PQ frame received over the broker.
+func (m *Manager) HandleSignalFrame(peerPubKey string, frame Frame) {
+	if m == nil {
+		return
+	}
+	m.signalMu.Lock()
+	pipe := m.signalPipes[peerPubKey]
+	m.signalMu.Unlock()
+	if pipe != nil {
+		pipe.Deliver(frame)
+		return
+	}
+	if frame.Type != MsgCapabilities && frame.Type != MsgExchangeInit {
+		slog.Debug("[pqc] ignoring unexpected signal frame", "peer", shortKey(peerPubKey), "type", frame.Type)
+		return
+	}
+	_, peers, _, enabled := m.Peers()
+	if !enabled || m.disabled.Load() {
+		return
+	}
+	var peer ActualPeer
+	found := false
+	for _, p := range peers {
+		if p.PublicKey.String() == peerPubKey {
+			peer = p
+			found = true
+			break
+		}
+	}
+	if !found || peer.Remove || !peer.EnablePQC {
+		return
+	}
+	local, _, _, _ := m.Peers()
+	if SelectInitiator(local, peerPubKey) {
+		// The designated initiator should not start a responder session.
+		return
+	}
+	go m.runSignalResponder(peer, frame)
+}
+
+func (m *Manager) runSignalResponder(peer ActualPeer, first Frame) {
+	pipe, err := m.openSignalPipe(peer.PublicKey.String())
+	if err != nil {
+		slog.Warn("[pqc] signal responder pipe failed", "peer", shortKey(peer.PublicKey.String()), "err", err)
+		return
+	}
+	defer m.closeSignalPipe(peer.PublicKey.String(), pipe)
+	if err := m.handleResponderSession(pipe, first, peer); err != nil {
+		slog.Warn("[pqc] signal responder failed", "peer", shortKey(peer.PublicKey.String()), "err", err)
+	}
+}
+
+func (m *Manager) openSignalPipe(peer string) (*SignalPipe, error) {
+	if m.PublishFrame == nil {
+		return nil, errLegacy
+	}
+	pipe := NewSignalPipe(peer, func(frame Frame) error {
+		return m.PublishFrame(peer, frame)
+	}, defaultSignalTimeout)
+	m.signalMu.Lock()
+	defer m.signalMu.Unlock()
+	if m.signalPipes == nil {
+		m.signalPipes = make(map[string]*SignalPipe)
+	}
+	if old := m.signalPipes[peer]; old != nil {
+		old.Close()
+	}
+	m.signalPipes[peer] = pipe
+	return pipe, nil
+}
+
+func (m *Manager) closeSignalPipe(peer string, pipe *SignalPipe) {
+	m.signalMu.Lock()
+	if m.signalPipes[peer] == pipe {
+		delete(m.signalPipes, peer)
+	}
+	m.signalMu.Unlock()
+	pipe.Close()
 }
 
 // DiagSnapshot returns non-secret diagnostics.

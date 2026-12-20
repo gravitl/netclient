@@ -16,13 +16,13 @@ import (
 const (
 	XWingDraftRevision = "draft-connolly-cfrg-xwing-kem-07"
 
-	xwingSeedSize   = 32
-	xwingPKSize     = 1216 // 1184 ML-KEM-768 + 32 X25519
-	xwingCTSize     = 1120 // 1088 ML-KEM-768 + 32 X25519
-	xwingSSSize     = 32
-	mlkem768PKSize  = 1184
-	mlkem768CTSize  = 1088
-	x25519Size      = 32
+	xwingSeedSize  = 32
+	xwingPKSize    = 1216 // 1184 ML-KEM-768 + 32 X25519
+	xwingCTSize    = 1120 // 1088 ML-KEM-768 + 32 X25519
+	xwingSSSize    = 32
+	mlkem768PKSize = 1184
+	mlkem768CTSize = 1088
+	x25519Size     = 32
 )
 
 // XWingLabel = concat("\./", "/^\") = 5c2e2f2f5e5c

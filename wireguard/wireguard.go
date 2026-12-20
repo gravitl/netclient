@@ -488,7 +488,7 @@ func SetPeers(replace bool) error {
 			Peers:        nil,
 		})
 	}
-	peers := config.Netclient().HostPeers
+	peers := config.HostPeersSnapshot()
 	server := config.GetServer(config.CurrServer)
 	if server == nil {
 		return errors.New("server config not found")
@@ -522,12 +522,17 @@ func SetPeers(replace bool) error {
 	}
 
 	// Preserve dynamically managed InstalledPSKs. Never inject PendingPSK.
+	local := ""
+	localPQC := false
+	if nc := config.Netclient(); nc != nil {
+		local = nc.PublicKey.String()
+		localPQC = nc.EnablePQC
+	}
 	if m := pqc.GetManager(); m != nil {
-		local := ""
-		if nc := config.Netclient(); nc != nil {
-			local = nc.PublicKey.String()
-		}
 		peers = m.MergePeersForConfigure(local, peers, replace)
+	}
+	if localPQC {
+		peers = holdPQCPeersWithoutPSK(local, peers, replace, livePeers)
 	}
 
 	GetInterface().Config.Peers = peers

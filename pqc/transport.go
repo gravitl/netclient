@@ -18,6 +18,12 @@ const (
 	identityReadWait = 500 * time.Millisecond
 )
 
+// FrameIO is a framed PQ transport. Metrics TCP and broker signals both implement it.
+type FrameIO interface {
+	WriteFrame(msgType byte, payload []byte) error
+	ReadFrame() (Frame, error)
+}
+
 // Conn is a metrics-TCP connection used for PQ framing after legacy identity write.
 type Conn struct {
 	Raw       net.Conn
