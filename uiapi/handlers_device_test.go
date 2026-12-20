@@ -287,6 +287,16 @@ func TestClearSessionKeepsTokenOnQuit(t *testing.T) {
 	clearSessionForTest()
 	setupTestSession("api.example.com", "alice", "keep-me")
 	setStatus(Running)
+	host := config.Netclient()
+	require.NotNil(t, host)
+	prevTenant := host.TenantID
+	host.TenantID = "tenant-prev-user"
+	config.UpdateNetclient(*host)
+	t.Cleanup(func() {
+		h := config.Netclient()
+		h.TenantID = prevTenant
+		config.UpdateNetclient(*h)
+	})
 
 	require.NoError(t, clearSession(false))
 	assert.Equal(t, Idle, getStatus())
@@ -294,12 +304,15 @@ func TestClearSessionKeepsTokenOnQuit(t *testing.T) {
 	_, user, token := sessionToken()
 	assert.Equal(t, "alice", user)
 	assert.Equal(t, "keep-me", token)
+	assert.Equal(t, "tenant-prev-user", config.Netclient().TenantID,
+		"disconnect-only clear must keep tenant stamp for same-session restore")
 
 	require.NoError(t, clearSession(true))
 	assert.False(t, isSessionActive(), "logout must wipe JWT")
 	_, user, token = sessionToken()
 	assert.Empty(t, user)
 	assert.Empty(t, token)
+	assert.Empty(t, config.Netclient().TenantID, "logout must clear stale tenant stamp")
 }
 
 func TestForceLogoutClearsTokenAndKeepsServer(t *testing.T) {
@@ -364,6 +377,11 @@ func TestConfigureSessionRestoresDesiredConnections(t *testing.T) {
 	clearSessionForTest()
 	config.CurrServer = "api.example.com"
 	stubCompatibleServerConfig(t, "v1.8.0")
+	// CI cannot write the production desired_connections path (/etc/netclient).
+	tmp := t.TempDir()
+	config.SetDesiredConnectionsDirForTest(tmp)
+	t.Cleanup(func() { config.SetDesiredConnectionsDirForTest("") })
+	require.NoError(t, config.SetDesiredNetworks("alice", "tenant-a", []string{"net-a"}))
 
 	restoredUser := ""
 	restoredTenant := ""
@@ -399,6 +417,44 @@ func TestConfigureSessionRestoresDesiredConnections(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		return restoredUser == "alice" && restoredTenant == "tenant-a" && getStatus() == Running
 	}, time.Second, 10*time.Millisecond)
+}
+
+func TestConfigureSessionSkipsRestoreWhenDesiredEmpty(t *testing.T) {
+	// SaaS Switch Tenant clears desired; PUT /session must not hold Restoring
+	// for the daemon reset when there is nothing to reconnect.
+	clearSessionForTest()
+	config.CurrServer = "api.example.com"
+	stubCompatibleServerConfig(t, "v1.8.0")
+	tmp := t.TempDir()
+	config.SetDesiredConnectionsDirForTest(tmp)
+	t.Cleanup(func() { config.SetDesiredConnectionsDirForTest("") })
+
+	restoreCalled := false
+	endReleaseCalled := false
+	SetHandlers(HandlerDeps{
+		RegisterSession: func(server, username, authToken, password, tenantID string) error {
+			return nil
+		},
+		RestoreDesiredConnections: func(username, tenantID string) error {
+			restoreCalled = true
+			return nil
+		},
+		EndSessionRelease: func() {
+			endReleaseCalled = true
+		},
+	})
+
+	body := `{"username":"alice","auth_token":"tok","tenant_id":"tenant-b"}`
+	req := httptest.NewRequest(http.MethodPut, "/session", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	configureSession(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, Running, getStatus(),
+		"empty desired must skip Restoring so Switch Tenant is not blocked on daemon reset")
+	assert.False(t, restoreCalled, "noop restore path must not invoke restoreDesiredConnections")
+	assert.True(t, endReleaseCalled,
+		"skip-restore must still clear sessionReleased so Connect survives peer sync")
 }
 
 func TestIsSessionHandoff(t *testing.T) {

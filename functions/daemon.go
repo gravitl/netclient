@@ -126,9 +126,14 @@ func Daemon() {
 			return
 		case <-reset:
 			slog.Debug("daemon received RESET (SIGHUP)")
+			// SIGHUP is not queued via RequestInProcessReset — mark busy here so
+			// Connect waits instead of racing closeRoutines.Close.
+			daemon.BeginInProcessReset()
 			cancel = resetDaemonInProcess(cancel, &wg)
+			daemon.EndInProcessReset()
 		case done := <-inProcessReset:
 			logger.Log(0, "daemon in-process reset")
+			// Busy was begun in RequestInProcessReset (covers enqueue→run gap).
 			cancel = resetDaemonInProcess(cancel, &wg)
 			if done != nil {
 				close(done)
@@ -179,6 +184,10 @@ func closeRoutines(closers []context.CancelFunc, wg *sync.WaitGroup) {
 		Mqclient.Disconnect(250)
 	}
 	wg.Wait()
+	// Drop site-egress OS routes while the netmaker adapter still exists.
+	// Wiping EgressRouteCache alone (below) left Windows CIDRs installed after
+	// service stop / SIGHUP — same sticky-route issue as Desktop quit.
+	wireguard.ClearEgressOnDaemonShutdown()
 	// clear cache
 	auth.CleanJwtToken()
 	networking.ClearPeerInfoCache()
@@ -511,7 +520,8 @@ func startGoRoutines(wg *sync.WaitGroup) context.CancelFunc {
 	} else {
 		dns.GetDNSServerInstance().Stop()
 	}
-	if pullresp.Host.ManageSSH {
+	// Desktop/RAC builds never run the embedded SSH server (all OS).
+	if pullresp.Host.ManageSSH && !IsDesktopBuild() {
 		if err := sshserver.GetManager().Start(pullresp.AddressIdentityMap, pullresp.SshAuthorizedIdentities); err != nil {
 			slog.Error("[sshserver] failed to start", "error", err)
 		}
@@ -743,9 +753,11 @@ func deriveTrafficKey(server *config.Server) ([]byte, error) {
 // scheme the server may have used to encrypt it, newest first:
 //  1. AES-GCM with a key derived via ECDH (current servers).
 //  2. AES-GCM with the host's raw public key as the key (servers on
-//     v0.30.0-v1.7.x -- kept only until such servers are upgraded; this
-//     legacy scheme provides no real confidentiality, since the "key" is
-//     public).
+//     v0.30.0-v1.7.x only). The "key" is public, so this scheme gives no
+//     authenticity: anyone who knows the host's public traffic key can forge
+//     a message the host would accept as coming from the server. It is
+//     therefore only tried when the stored server version is known to be
+//     below v1.8.0; v1.8.0+ servers always use scheme 1 for v1.8.0+ hosts.
 //  3. The original nacl-box/chunk scheme (servers older than v0.30.0).
 //
 // AES-GCM's authentication tag makes a wrong-key attempt fail cleanly rather
@@ -763,15 +775,33 @@ func decryptServerMsg(serverName string, payload []byte) ([]byte, error) {
 		return unzipPayload(data)
 	}
 
-	trafficKeyPublic := config.Netclient().TrafficKeyPublic
-	if len(trafficKeyPublic) < 32 {
-		slog.Warn("traffic public key is too short to use for legacy decrypt", "length", len(trafficKeyPublic))
-	} else if data, err := decryptAESGCM(trafficKeyPublic[0:32], payload); err == nil {
-		slog.Debug("decrypted server message with legacy public-key-as-AES-key scheme; server has not upgraded past the vulnerable v0.30.0-v1.7.x scheme", "server", serverName)
-		return unzipPayload(data)
+	if serverUsesLegacyPublicKeyScheme(server) {
+		trafficKeyPublic := config.Netclient().TrafficKeyPublic
+		if len(trafficKeyPublic) < 32 {
+			slog.Warn("traffic public key is too short to use for legacy decrypt", "length", len(trafficKeyPublic))
+		} else if data, err := decryptAESGCM(trafficKeyPublic[0:32], payload); err == nil {
+			slog.Debug("decrypted server message with legacy public-key-as-AES-key scheme; server has not upgraded past the vulnerable v0.30.0-v1.7.x scheme", "server", serverName)
+			return unzipPayload(data)
+		}
 	}
 
 	return decryptMsg(serverName, payload)
+}
+
+// serverUsesLegacyPublicKeyScheme reports whether server is known to be a
+// pre-v1.8.0 server, the only ones that encrypt with the host's public key.
+// An unknown or unparsable version fails closed. The stored version cannot be
+// lowered by a forged message, since accepting one would itself require this
+// scheme.
+func serverUsesLegacyPublicKeyScheme(server *config.Server) bool {
+	if server.Version == "" {
+		return false
+	}
+	legacy, err := versionLessThan(server.Version, "v1.8.0")
+	if err != nil {
+		return false
+	}
+	return legacy
 }
 
 func read(network, which string) string {

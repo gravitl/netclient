@@ -169,7 +169,13 @@ func (nc *NCIface) applyAddrsLUID() (winipcfg.LUID, error) {
 		}
 		return luid, nil
 	}
-	return nc.Iface.(*driver.Adapter).LUID(), nil
+	// Configure often runs on a fresh NCIface without Create — Iface is nil.
+	// Prefer the open adapter handle; otherwise resolve via the OS iface name
+	// so we return a clean error instead of panicking on a nil type assert.
+	if adapter, ok := nc.Iface.(*driver.Adapter); ok && adapter != nil {
+		return adapter.LUID(), nil
+	}
+	return netmakerRouteLUID()
 }
 
 // syncWindowsIfaceAddrs removes stale unicast addrs and adds missing ones without
@@ -236,6 +242,54 @@ func RemoveRoutes(addrs []ifaceAddress) {
 				slog.Warn("failed to remove via-gw egress route", "dst", addr.Network.String(), "error", err)
 			}
 		}
+	}
+}
+
+// removeOrphanEgressRoutes deletes leftover site-egress CIDRs on the netmaker
+// adapter when EgressRouteCache was already cleared. Windows ApplyAddrs only
+// syncs addresses and does not flush routes (Linux does), so quit/logout can
+// otherwise leave egress ranges installed.
+func removeOrphanEgressRoutes() {
+	luid, err := netmakerRouteLUID()
+	if err != nil {
+		return
+	}
+	rows, err := winipcfg.GetIPForwardTable2(windows.AF_UNSPEC)
+	if err != nil {
+		slog.Warn("failed to list routes for egress orphan sweep", "error", err)
+		return
+	}
+	for i := range rows {
+		if rows[i].InterfaceLUID != luid {
+			continue
+		}
+		dest := rows[i].DestinationPrefix.Prefix()
+		if !dest.IsValid() || isWindowsProtectedIfaceRoute(dest) {
+			continue
+		}
+		nextHop := rows[i].NextHop.Addr()
+		slog.Info("removing orphan egress route from interface",
+			"dst", dest.String(), "nexthop", nextHop.String())
+		if err := luid.DeleteRoute(dest, nextHop); err != nil && !windowsRouteGone(err) {
+			slog.Warn("failed to remove orphan egress route",
+				"dst", dest.String(), "error", err)
+		}
+	}
+}
+
+// isWindowsProtectedIfaceRoute reports destinations RemoveEgress must not
+// delete: internet-exit defaults / half-defaults owned by SetInternetGw.
+func isWindowsProtectedIfaceRoute(dest netip.Prefix) bool {
+	if !dest.IsValid() {
+		return true
+	}
+	switch dest.String() {
+	case IPv4Network, IPv6Network,
+		"0.0.0.0/1", "128.0.0.0/1",
+		"::/1", "8000::/1":
+		return true
+	default:
+		return false
 	}
 }
 

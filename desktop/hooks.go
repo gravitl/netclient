@@ -11,6 +11,7 @@ func init() {
 	functions.GUI.ForgetConnection = forgetDesiredConnection
 	functions.GUI.FinishConnect = finishDesktopConnect
 	functions.GUI.FilterPreserved = filterPreservedConnections
+	functions.GUI.SuppressNodeSync = func() bool { return sessionReleased.Load() }
 	functions.GUI.ReassertDesired = reassertDesiredConnectedFlags
 	functions.GUI.WantsIGW = desktopWantsIGW
 	functions.GUI.WantsUnadvertisedExit = desktopWantsExitApply

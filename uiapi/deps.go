@@ -31,6 +31,9 @@ type HandlerDeps struct {
 	SelectNearestExitNode     func(network, server, token string) (*models.DeviceExitNode, error)
 	NetworkRequiresAutoExit   func(network, server, token string) (bool, error)
 	RestoreDesiredConnections func(username, tenantID string) error
+	// EndSessionRelease clears the logout Connected-suppress latch. Called after
+	// setSession so skip-restore logins (empty desired) still allow Connect to stick.
+	EndSessionRelease func()
 }
 
 var deps HandlerDeps
@@ -171,6 +174,12 @@ func restoreDesiredConnections(username, tenantID string) error {
 		return nil
 	}
 	return deps.RestoreDesiredConnections(username, tenantID)
+}
+
+func endSessionRelease() {
+	if deps.EndSessionRelease != nil {
+		deps.EndSessionRelease()
+	}
 }
 
 func isRegistered(server string) bool {

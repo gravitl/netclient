@@ -28,6 +28,10 @@ var GUI struct {
 	ForgetConnection      func(network string)
 	FinishConnect         func(network, token string)
 	FilterPreserved       func(keep map[string]struct{}) map[string]struct{}
+	// SuppressNodeSync skips PreserveConnectionsAfterSync SetNodes while logout /
+	// Switch Tenant teardown is latched (sessionReleased). Set only by desktop
+	// init; nil on headless so Pull/peer sync behavior is unchanged.
+	SuppressNodeSync      func() bool
 	ReassertDesired       func()
 	WantsIGW              func() bool
 	WantsUnadvertisedExit func(pull models.HostPull, pullErr error) bool
@@ -169,7 +173,20 @@ func shouldApplyExitAfterReconnect(pull models.HostPull, pullErr error) bool {
 // Connected=false until it processes PublishNodeUpdate. When the desktop
 // package is linked, FilterPreserved applies the logout latch and desired-network
 // filter before the restore. Headless leaves the snapshot unchanged.
+//
+// While sessionReleased is latched (Desktop logout / Switch Tenant teardown),
+// skip SetNodes entirely — FilterPreserved alone cannot stop an old peer map
+// from replacing a freshly cleared nodes.json. Headless leaves SuppressNodeSync
+// nil, so this path never runs there. Gate on the hook alone (not IsDesktopBuild)
+// so unit tests can exercise it without -tags desktop; production desktop always
+// sets the hook in desktop/hooks.go init.
 func PreserveConnectionsAfterSync(nodes []models.Node) {
+	if GUI.SuppressNodeSync != nil && GUI.SuppressNodeSync() {
+		slog.Info("skipping node sync; session release in progress",
+			"server_in", debugServerNodeSummary(nodes),
+			"local", debugLocalNodeSummary())
+		return
+	}
 	keepDisconnected := locallyDisconnectedNetworks()
 	keepConnected := locallyConnectedNetworks()
 	slog.Debug("preserve connections after sync: before",

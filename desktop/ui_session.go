@@ -71,14 +71,28 @@ func RegisterSession(server, username, authToken, password, tenantID string) err
 	alreadyRegistered := IsRegisteredToServer(server)
 	tenantMatches := sessionTenantMatches(server, tenantID)
 	prevTenant := previousEnrollmentTenant(server)
+	srvTenant, srvIdentity := "", ""
+	if srv := config.GetServer(server); srv != nil {
+		srvTenant = strings.TrimSpace(srv.TenantID)
+		srvIdentity = strings.TrimSpace(srv.Server)
+	}
 	// The host on this machine is owned by whoever registered it. A different
 	// user must re-register so the server rebinds the device; otherwise join
 	// fails with "host does not belong to user".
 	owner := ""
+	hostTenant := ""
 	if host := config.Netclient(); host != nil {
 		owner = strings.TrimSpace(host.OwnerUsername)
+		hostTenant = strings.TrimSpace(host.TenantID)
 	}
 	ownerMatches := owner == "" || owner == username
+
+	slog.Info("RegisterSession begin",
+		"server", server, "user", username, "tenant", tenantID,
+		"already_registered", alreadyRegistered, "tenant_matches", tenantMatches,
+		"prev_tenant", prevTenant, "host_tenant", hostTenant,
+		"servers_json_server", srvIdentity, "servers_json_tenant", srvTenant,
+		"owner", owner, "owner_matches", ownerMatches)
 
 	// MSP tenant switch: server rejects the same host UUID under a new tenant
 	// ("host already registered to another tenant"). Leave the previous tenant
@@ -110,13 +124,12 @@ func RegisterSession(server, username, authToken, password, tenantID string) err
 	tenantMatches = sessionTenantMatches(server, tenantID)
 
 	needRegister := !alreadyRegistered || !tenantMatches || !ownerMatches
-	slog.Debug("RegisterSession",
-		"server", server, "user", username, "tenant", tenantID,
+	slog.Info("RegisterSession decide",
+		"server", server, "tenant", tenantID,
 		"already_registered", alreadyRegistered, "tenant_matches", tenantMatches,
-		"owner", owner, "owner_matches", ownerMatches, "need_register", needRegister,
-		"prev_tenant", prevTenant)
+		"owner_matches", ownerMatches, "need_register", needRegister)
 	if needRegister {
-		slog.Debug("RegisterSession calling RegisterDeviceOnServer", "server", server, "tenant", tenantID)
+		slog.Info("RegisterSession calling RegisterDeviceOnServer", "server", server, "tenant", tenantID)
 		if err := registerDeviceOnServerForSession(server, authToken); err != nil {
 			// Host may still exist under the previous tenant if leave failed or
 			// local enrollment tenant was stale. Retry leave+register once.
@@ -137,20 +150,22 @@ func RegisterSession(server, username, authToken, password, tenantID string) err
 					return err2
 				}
 			} else {
-				slog.Debug("RegisterSession RegisterDeviceOnServer failed", "error", err)
+				slog.Warn("RegisterSession RegisterDeviceOnServer failed", "error", err)
 				return err
 			}
 		}
 		if nc := config.Netclient(); nc != nil {
-			slog.Debug("RegisterSession after register",
+			slog.Info("RegisterSession after register",
 				"host", nc.ID.String(), "owner", nc.OwnerUsername, "tenant", nc.TenantID)
 		}
 	} else {
-		slog.Debug("RegisterSession skipping register (already enrolled for this tenant/owner)")
+		slog.Info("RegisterSession skipping register (already enrolled for this tenant/owner)",
+			"server", server, "tenant", tenantID)
 	}
 
 	if IsRegisteredToServer(server) {
-		slog.Debug("RegisterSession pulling after session register/login", "server", server)
+		slog.Info("RegisterSession pulling after session register/login",
+			"server", server, "need_register", needRegister)
 		// reset_failovered=false: same-user re-login must keep auto-relay peers
 		// (explicit clear is Sync / pull --reset-connections / join).
 		if _, _, _, err := pullForSession(false, false, false); err != nil {
@@ -159,6 +174,9 @@ func RegisterSession(server, username, authToken, password, tenantID string) err
 			// a failed register must not leave the device permanently unenrolled.
 			// 401 / expired JWT is a session problem: return to the UI for logout;
 			// do not clear enrollment or re-register.
+			slog.Warn("RegisterSession pull failed",
+				"server", server, "need_register", needRegister,
+				"skipped_register", !needRegister, "error", err)
 			if isMissingHostOnServer(err) && !needRegister {
 				slog.Warn("session pull: host missing on server, re-registering",
 					"server", server, "error", err)
@@ -444,6 +462,7 @@ func ReleaseSession(clearServer bool, unregisterHost bool) error {
 		}
 		_ = wireguard.SetPeers(true)
 		if disconnectErr != nil {
+			clearEgressOnSessionRelease()
 			clearDNSOnLogout()
 			// Still unregister on handoff so the next user is not stuck on a
 			// previous owner's host, even if one network failed to disconnect.
@@ -453,6 +472,10 @@ func ReleaseSession(clearServer bool, unregisterHost bool) error {
 			return disconnectErr
 		}
 	}
+	// Always clear site-egress OS routes on quit/logout. Windows ApplyAddrs
+	// does not wipe them (unlike Linux); cache-only remove can miss after
+	// InvalidateEgressRouteCache, leaving CIDRs installed after tray Quit.
+	clearEgressOnSessionRelease()
 	clearDNSOnLogout()
 	// Unregister after disconnect so local nodes still exist for teardown, and
 	// only on user/tenant handoff (not normal logout).
@@ -467,6 +490,12 @@ func ReleaseSession(clearServer bool, unregisterHost bool) error {
 	slog.Debug("release session done",
 		"unregister_host", unregisterHost, "local", connectDebugLocalNodes())
 	return nil
+}
+
+// clearEgressOnSessionRelease drops site-egress so Desktop quit cannot leave
+// Windows forwarding into the tunnel after disconnect.
+func clearEgressOnSessionRelease() {
+	wireguard.ClearEgressOnSessionRelease()
 }
 
 // clearDNSOnLogout removes Netmaker OS DNS (NRPT on Windows) and listeners.

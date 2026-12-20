@@ -36,6 +36,7 @@ func init() {
 		SelectNearestExitNode:     selectNearestExitNodeForUI,
 		NetworkRequiresAutoExit:   NetworkRequiresAutoExit,
 		RestoreDesiredConnections: RestoreDesiredConnections,
+		EndSessionRelease:         EndSessionRelease,
 	})
 }
 

@@ -45,6 +45,25 @@ func ArmIgnoreStaleDeleteHost(tenantID, hostID string) {
 		"tenant", tenantID, "host", hostID)
 }
 
+// InStaleDeleteHostGrace reports whether an intentional leave/tenant-switch
+// ignore window is still open. Host API "tenant not found" during that window
+// must not ForceLogout the session we are switching into.
+func InStaleDeleteHostGrace() bool {
+	deleteHostGuardMu.Lock()
+	defer deleteHostGuardMu.Unlock()
+	until := ignoreDeleteHostUntil
+	if until == 0 {
+		return false
+	}
+	if time.Now().UnixNano() > until {
+		ignoreDeleteHostUntil = 0
+		ignoredTenantID = ""
+		ignoredHostID = ""
+		return false
+	}
+	return true
+}
+
 // ShouldIgnoreStaleDeleteHost reports whether a DELETE_HOST should be treated as
 // the echo of an intentional leave rather than an admin/server eviction.
 // Only messages whose host matches the armed left-tenant (and host ID when set)
