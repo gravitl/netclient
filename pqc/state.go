@@ -80,7 +80,8 @@ type PeerPQState struct {
 
 	OverlayIP string // assigned overlay IP used for TCP dial/auth
 
-	InFlight bool
+	InFlight        bool
+	PendingRecovery bool // wipe/discard requested while an op was in flight
 }
 
 // ClearSecrets wipes all key material for the peer.

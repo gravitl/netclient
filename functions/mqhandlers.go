@@ -283,9 +283,7 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 	ifaceRepaired := wireguard.EnsureNodeAddrs()
 	wireguard.ClearEndpointCachesForRemovedPeers(peerUpdate.Peers)
 	proxyuplink.UpdatePeerIDs(peerUpdate.PeerIDs)
-	if nc := config.Netclient(); nc != nil {
-		nc.EnablePQC = peerUpdate.Host.EnablePQC
-	}
+	config.SetEnablePQC(peerUpdate.Host.EnablePQC)
 	if peerUpdate.Host.EnablePQC {
 		initPQCManager(context.Background())
 	}
@@ -447,15 +445,15 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 	}
 	// Apply EnablePQC after UpdateHostFromServer so local config matches the
 	// peer update, then (re)start PQC and schedule negotiation.
-	fmt.Printf("[pqc] host peer update enable_pqc=%v local=%v peers=%d\n",
-		peerUpdate.Host.EnablePQC,
-		config.Netclient() != nil && config.Netclient().EnablePQC,
-		len(peerUpdate.Peers))
+	slog.Debug("[pqc] host peer update",
+		"enable_pqc", peerUpdate.Host.EnablePQC,
+		"local", config.Netclient() != nil && config.Netclient().EnablePQC,
+		"peers", len(peerUpdate.Peers))
 	if peerUpdate.Host.EnablePQC {
 		initPQCManager(context.Background())
 		notifyPQCPeersUpdated()
 	} else if m := pqc.GetManager(); m != nil {
-		fmt.Printf("[pqc] disabling after peer update\n")
+		slog.Debug("[pqc] disabling after peer update")
 		m.DisableAndClear(pqc.ReasonDisablePQC)
 	}
 
@@ -618,12 +616,12 @@ func HostUpdate(client mqtt.Client, msg mqtt.Message) {
 				slog.Error("could not publish host update", err.Error())
 			}
 		}
-		fmt.Printf("[pqc] host update enable_pqc=%v\n", hostUpdate.Host.EnablePQC)
+		slog.Debug("[pqc] host update", "enable_pqc", hostUpdate.Host.EnablePQC)
 		if hostUpdate.Host.EnablePQC {
 			initPQCManager(context.Background())
 			notifyPQCPeersUpdated()
 		} else if m := pqc.GetManager(); m != nil {
-			fmt.Printf("[pqc] disabling after host update\n")
+			slog.Debug("[pqc] disabling after host update")
 			m.DisableAndClear(pqc.ReasonDisablePQC)
 		}
 		// Apply TcpProxyEnabled / TcpProxyListenPort without requiring a peer update.
@@ -1040,9 +1038,7 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 	ifaceRepaired := wireguard.EnsureNodeAddrs()
 	wireguard.ClearEndpointCachesForRemovedPeers(pullResponse.Peers)
 	proxyuplink.UpdatePeerIDs(pullResponse.PeerIDs)
-	if nc := config.Netclient(); nc != nil {
-		nc.EnablePQC = pullResponse.Host.EnablePQC
-	}
+	config.SetEnablePQC(pullResponse.Host.EnablePQC)
 	if pullResponse.Host.EnablePQC {
 		initPQCManager(context.Background())
 	}
@@ -1190,15 +1186,15 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 		_ = sshserver.GetManager().Stop()
 	}
 
-	fmt.Printf("[pqc] host pull enable_pqc=%v local=%v peers=%d\n",
-		pullResponse.Host.EnablePQC,
-		config.Netclient() != nil && config.Netclient().EnablePQC,
-		len(pullResponse.Peers))
+	slog.Debug("[pqc] host pull",
+		"enable_pqc", pullResponse.Host.EnablePQC,
+		"local", config.Netclient() != nil && config.Netclient().EnablePQC,
+		"peers", len(pullResponse.Peers))
 	if pullResponse.Host.EnablePQC {
 		initPQCManager(context.Background())
 		notifyPQCPeersUpdated()
 	} else if m := pqc.GetManager(); m != nil {
-		fmt.Printf("[pqc] disabling after host pull\n")
+		slog.Debug("[pqc] disabling after host pull")
 		m.DisableAndClear(pqc.ReasonDisablePQC)
 	}
 

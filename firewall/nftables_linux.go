@@ -1103,9 +1103,11 @@ func (n *nftablesManager) FlushAll() {
 	n.mux.Lock()
 	defer n.mux.Unlock()
 	logger.Log(0, "flushing netmaker rules...")
+	slog.Debug("[pqc] firewall flush: listing chains")
 
 	// Clean up any Docker USER rules we added (in 'ip' family table)
 	chains, err := n.conn.ListChains()
+	slog.Debug("[pqc] firewall flush: listed chains", "err", err, "count", len(chains))
 	if err == nil {
 		for _, ch := range chains {
 			if ch.Name == "DOCKER-USER" && ch.Table.Family == nftables.TableFamilyIPv4 {
@@ -1126,11 +1128,15 @@ func (n *nftablesManager) FlushAll() {
 	}
 
 	// Flush our inet tables
+	slog.Debug("[pqc] firewall flush: flushing filter table")
 	n.conn.FlushTable(filterTable)
+	slog.Debug("[pqc] firewall flush: flushing nat table")
 	n.conn.FlushTable(natTable)
+	slog.Debug("[pqc] firewall flush: committing")
 	if err := n.conn.Flush(); err != nil {
 		logger.Log(0, "Error flushing tables: ", err.Error())
 	}
+	slog.Debug("[pqc] firewall flush: done")
 }
 
 // private functions

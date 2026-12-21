@@ -1730,14 +1730,18 @@ func (i *iptablesManager) FlushAll() {
 	defer i.mux.Unlock()
 	// remove jump rules
 	logger.Log(0, "flushing netmaker rules...")
+	slog.Debug("[pqc] firewall flush: removing jump rules")
 	i.removeJumpRules()
+	slog.Debug("[pqc] firewall flush: clearing input/forward rules")
 	i.clearNetmakerRules(defaultIpTable, iptableINChain)
 	i.clearNetmakerRules(defaultIpTable, iptableFWDChain)
+	slog.Debug("[pqc] firewall flush: cleaning ACL and netmaker chains")
 	i.cleanup(defaultIpTable, aclInputRulesChain)
 	i.cleanup(defaultIpTable, aclFwdRulesChain)
 	i.cleanup(defaultIpTable, aclOutputRulesChain)
 	i.cleanup(defaultIpTable, netmakerFilterChain)
 	i.cleanup(defaultNatTable, netmakerNatChain)
+	slog.Debug("[pqc] firewall flush: done")
 }
 
 func iptablesProtoToString(proto iptables.Protocol) string {

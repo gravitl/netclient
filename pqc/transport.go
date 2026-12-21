@@ -9,6 +9,8 @@ import (
 	"net"
 	"strings"
 	"time"
+
+	"golang.org/x/exp/slog"
 )
 
 const (
@@ -150,7 +152,7 @@ func ServeLegacyThenPQ(conn net.Conn, localWGPK string, idle time.Duration, hand
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(defaultPQTimeout))
 	if err := handle(conn, br); err != nil {
-		fmt.Printf("[pqc] ServeLegacyThenPQ handle err: %v\n", err)
+		slog.Debug("[pqc] ServeLegacyThenPQ handle err", "err", err)
 	}
 }
 

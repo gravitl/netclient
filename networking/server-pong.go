@@ -76,15 +76,15 @@ func handleRequest(c net.Conn) {
 	pqc.ServeLegacyThenPQ(c, config.Netclient().PublicKey.String(), 0, func(conn net.Conn, br *bufio.Reader) error {
 		m := pqc.GetManager()
 		if m == nil {
-			fmt.Printf("[pqc] inbound PQ ignored: manager nil remote=%s\n", conn.RemoteAddr())
+			slog.Debug("[pqc] inbound PQ ignored: manager nil", "remote", conn.RemoteAddr())
 			return nil
 		}
 		frame, err := pqc.ReadFrameFrom(br)
 		if err != nil {
-			fmt.Printf("[pqc] inbound frame read failed remote=%s err=%v\n", conn.RemoteAddr(), err)
+			slog.Debug("[pqc] inbound frame read failed", "remote", conn.RemoteAddr(), "err", err)
 			return err
 		}
-		fmt.Printf("[pqc] inbound PQ frame remote=%s type=%d\n", conn.RemoteAddr(), frame.Type)
+		slog.Debug("[pqc] inbound PQ frame", "remote", conn.RemoteAddr(), "type", frame.Type)
 		return handlePQFrame(conn, br, frame)
 	})
 }
@@ -143,13 +143,13 @@ func handlePQFrame(conn net.Conn, br *bufio.Reader, first pqc.Frame) error {
 
 	peer, err := auth.AuthorizeInbound(conn.RemoteAddr(), claimedSender, claimedRecipient)
 	if err != nil {
-		slog.Warn("[pqc] inbound rejected",
+		slog.Debug("[pqc] inbound rejected",
 			"remote", conn.RemoteAddr().String(),
 			"claimed_sender", claimedSender,
 			"err", err)
 		return err
 	}
-	slog.Info("[pqc] inbound authorized",
+	slog.Debug("[pqc] inbound authorized",
 		"remote", conn.RemoteAddr().String(),
 		"peer", peer.PublicKey.String())
 	if first.Type != pqc.MsgStatus && !m.HasInstalledPSK(peer.PublicKey.String()) {
@@ -158,10 +158,10 @@ func handlePQFrame(conn net.Conn, br *bufio.Reader, first pqc.Frame) error {
 
 	pqConn := pqc.NewAcceptedConn(conn, br, localWGPK, peer.PublicKey.String())
 	if err := m.HandleResponderSession(pqConn, first, peer); err != nil {
-		slog.Warn("[pqc] responder session failed", "peer", peer.PublicKey.String(), "err", err)
+		slog.Debug("[pqc] responder session failed", "peer", peer.PublicKey.String(), "err", err)
 		return err
 	}
-	slog.Info("[pqc] responder session complete", "peer", peer.PublicKey.String())
+	slog.Debug("[pqc] responder session complete", "peer", peer.PublicKey.String())
 	return nil
 }
 

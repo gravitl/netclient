@@ -105,6 +105,16 @@ func FindBestEndpoint(peerIp, peerPubKey string, peerListenPort, metricsPort int
 	}
 }
 
+// CachedPeerInfo returns the in-memory peer-info cache without fetching.
+func CachedPeerInfo() (models.HostPeerInfo, bool) {
+	peerInfoCacheMu.RLock()
+	defer peerInfoCacheMu.RUnlock()
+	if peerInfoCache.NetworkPeerIDs == nil {
+		return models.HostPeerInfo{}, false
+	}
+	return peerInfoCache, true
+}
+
 // GetPeerInfo returns cached HostPeerInfo. If cache is empty, fetches from server and populates it.
 func GetPeerInfo() (models.HostPeerInfo, error) {
 	peerInfoCacheMu.RLock()
