@@ -1057,24 +1057,6 @@ func (m *Manager) runExchangeAndActivate(st *PeerPQState, conn FrameIO, local, p
 	return nil
 }
 
-func (m *Manager) probeCapabilities(overlay net.IP, port int, peer, local string, wantNegotiate bool) error {
-	slog.Debug("[pqc] probe dial", "overlay", overlay, "port", port, "peer", shortKey(peer), "want_negotiate", wantNegotiate)
-	conn, err := DialMetrics(overlay, port, peer, local, defaultPQTimeout)
-	if err != nil {
-		slog.Debug("[pqc] probe dial failed", "overlay", overlay.String(), "port", port, "err", err)
-		return err
-	}
-	defer conn.Close()
-	if err := conn.WriteFrame(MsgStatus, EncodeStatus(StatusPayload{
-		LocalWGPK: local, State: string(StatusPending), InstanceID: m.InstanceID, WantNegotiate: wantNegotiate,
-	})); err != nil {
-		slog.Debug("[pqc] probe status write FAILED", "err", err)
-		return err
-	}
-	slog.Debug("[pqc] probe status sent", "peer", shortKey(peer))
-	return nil
-}
-
 // HandleInboundPQ processes a PQ frame sequence on an accepted metrics conn.
 func (m *Manager) HandleInboundPQ(raw net.Conn, br interface{ Read([]byte) (int, error) }, first Frame) {
 	// Implemented via networking adapter using ReadFrameFrom.
