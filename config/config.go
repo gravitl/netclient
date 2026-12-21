@@ -252,6 +252,13 @@ func IsUserOwnedDevice() bool {
 	return nc != nil && strings.TrimSpace(nc.OwnerUsername) != ""
 }
 
+// SetEnablePQC updates the local EnablePQC flag under the config mutex.
+func SetEnablePQC(enabled bool) {
+	netclientCfgMutex.Lock()
+	defer netclientCfgMutex.Unlock()
+	netclient.EnablePQC = enabled
+}
+
 // UpdateHostPeers - updates host peer map in the netclient config
 func UpdateHostPeers(peers []wgtypes.PeerConfig) {
 	netclientCfgMutex.Lock()
