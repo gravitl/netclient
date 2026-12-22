@@ -63,6 +63,39 @@ func TestReadNetclientConfig(t *testing.T) {
 	assert.NotEmpty(t, existing.HostPeers["foo2"])
 }
 
+func TestMergeHostIdentityAfterPartialSample(t *testing.T) {
+	netclientCfgMutex.Lock()
+	before := netclient.Host
+	netclient.SerialNumber = "board"
+	netclient.EntraDeviceID = "device"
+	netclient.HardwareUUID = "uuid"
+	netclientCfgMutex.Unlock()
+	t.Cleanup(func() {
+		netclientCfgMutex.Lock()
+		netclient.Host = before
+		netclientCfgMutex.Unlock()
+	})
+
+	start := HostIdentity()
+	fresh := start
+	fresh.SerialNumber, fresh.EntraDeviceID, fresh.HardwareUUID = "product", "new-device", "new-uuid"
+	got, changed := MergeHostIdentity(start, fresh)
+	assert.True(t, changed)
+	assert.Equal(t, fresh, got)
+
+	late := start
+	late.SerialNumber, late.EntraDeviceID, late.HardwareUUID = "late", "late-device", "late-uuid"
+	for _, sample := range []Config{{Host: start}, {Host: late}, {}} {
+		got, changed = MergeHostIdentity(start, sample.Host)
+		assert.False(t, changed)
+		assert.Equal(t, fresh, got)
+		assert.Equal(t, fresh, HostIdentity())
+	}
+	_, changed = MergeHostIdentity(fresh, Config{}.Host)
+	assert.False(t, changed)
+	assert.Equal(t, fresh, HostIdentity())
+}
+
 // Only the no-stamp path is exercised: clearing a real stamp persists to the
 // on-disk netclient config.
 func TestClearNetclientTenantIDNoStamp(t *testing.T) {

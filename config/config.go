@@ -259,6 +259,39 @@ func SetEnablePQC(enabled bool) {
 	netclient.EnablePQC = enabled
 }
 
+// HostIdentity returns only the three locally collected device identifiers.
+func HostIdentity() schema.Host {
+	netclientCfgMutex.RLock()
+	defer netclientCfgMutex.RUnlock()
+	return hostIdentityLocked()
+}
+
+// MergeHostIdentity skips empty samples and fields changed since collection began.
+// It returns only the three identifiers and whether memory changed, without writing to disk.
+func MergeHostIdentity(before, sample schema.Host) (schema.Host, bool) {
+	netclientCfgMutex.Lock()
+	defer netclientCfgMutex.Unlock()
+	changed := false
+	merge := func(current *string, start, value string) {
+		if value != "" && value != start && *current == start {
+			*current = value
+			changed = true
+		}
+	}
+	merge(&netclient.EntraDeviceID, before.EntraDeviceID, sample.EntraDeviceID)
+	merge(&netclient.SerialNumber, before.SerialNumber, sample.SerialNumber)
+	merge(&netclient.HardwareUUID, before.HardwareUUID, sample.HardwareUUID)
+	return hostIdentityLocked(), changed
+}
+
+func hostIdentityLocked() schema.Host {
+	return schema.Host{
+		EntraDeviceID: netclient.EntraDeviceID,
+		SerialNumber:  netclient.SerialNumber,
+		HardwareUUID:  netclient.HardwareUUID,
+	}
+}
+
 // UpdateHostPeers - updates host peer map in the netclient config
 func UpdateHostPeers(peers []wgtypes.PeerConfig) {
 	netclientCfgMutex.Lock()
