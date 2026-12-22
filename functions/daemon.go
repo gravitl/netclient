@@ -792,15 +792,15 @@ func decryptServerMsg(serverName string, payload []byte) ([]byte, error) {
 		return unzipPayload(data)
 	}
 
-	if serverUsesLegacyPublicKeyScheme(server) {
-		trafficKeyPublic := config.Netclient().TrafficKeyPublic
-		if len(trafficKeyPublic) < 32 {
-			slog.Warn("traffic public key is too short to use for legacy decrypt", "length", len(trafficKeyPublic))
-		} else if data, err := decryptAESGCM(trafficKeyPublic[0:32], payload); err == nil {
-			slog.Debug("decrypted server message with legacy public-key-as-AES-key scheme; server has not upgraded past the vulnerable v0.30.0-v1.7.x scheme", "server", serverName)
-			return unzipPayload(data)
-		}
+	//if serverUsesLegacyPublicKeyScheme(server) {
+	trafficKeyPublic := config.Netclient().TrafficKeyPublic
+	if len(trafficKeyPublic) < 32 {
+		slog.Warn("traffic public key is too short to use for legacy decrypt", "length", len(trafficKeyPublic))
+	} else if data, err := decryptAESGCM(trafficKeyPublic[0:32], payload); err == nil {
+		slog.Debug("decrypted server message with legacy public-key-as-AES-key scheme; server has not upgraded past the vulnerable v0.30.0-v1.7.x scheme", "server", serverName)
+		return unzipPayload(data)
 	}
+	//}
 
 	return decryptMsg(serverName, payload)
 }
