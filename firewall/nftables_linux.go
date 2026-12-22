@@ -16,6 +16,7 @@ import (
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 	"github.com/gravitl/netclient/config"
+	"github.com/gravitl/netclient/local"
 	"github.com/gravitl/netclient/ncutils"
 	"github.com/gravitl/netclient/sshserver"
 	"github.com/gravitl/netmaker/logger"
@@ -1298,20 +1299,23 @@ func (n *nftablesManager) addJumpRules() {
 			},
 		})
 
-		sshPortB := portToBytes(uint16(sshserver.DefaultPort))
-		n.conn.InsertRule(&nftables.Rule{
-			Table: filterTable,
-			Chain: &nftables.Chain{Name: aclInputRulesChain},
-			Exprs: []expr.Any{
-				&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},                                                // Match incoming interface
-				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: nullTerminatedString(ncutils.GetInterfaceName())}, // Match interface name
-				&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
-				&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2}, // Match TCP destination port
-				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: sshPortB},                                 // Port in network (big-endian) byte order
-				&expr.Verdict{Kind: expr.VerdictAccept},                                                  // Accept packet
-			},
-		})
+		// Desktop never runs the embedded SSH server.
+		if !local.IsDesktopBuild() {
+			sshPortB := portToBytes(uint16(sshserver.DefaultPort))
+			n.conn.InsertRule(&nftables.Rule{
+				Table: filterTable,
+				Chain: &nftables.Chain{Name: aclInputRulesChain},
+				Exprs: []expr.Any{
+					&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},                                                // Match incoming interface
+					&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: nullTerminatedString(ncutils.GetInterfaceName())}, // Match interface name
+					&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+					&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
+					&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2}, // Match TCP destination port
+					&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: sshPortB},                                 // Port in network (big-endian) byte order
+					&expr.Verdict{Kind: expr.VerdictAccept},                                                  // Accept packet
+				},
+			})
+		}
 	}
 	if err := n.conn.Flush(); err != nil {
 		logger.Log(0, fmt.Sprintf("failed to add jump rules, Err: %s", err.Error()))

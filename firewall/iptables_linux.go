@@ -12,6 +12,7 @@ import (
 
 	"github.com/coreos/go-iptables/iptables"
 	"github.com/gravitl/netclient/config"
+	"github.com/gravitl/netclient/local"
 	"github.com/gravitl/netclient/ncutils"
 	"github.com/gravitl/netclient/sshserver"
 	"github.com/gravitl/netmaker/logger"
@@ -394,19 +395,22 @@ func (i *iptablesManager) addJumpRules() {
 		if err != nil {
 			logger.Log(1, fmt.Sprintf("failed to add rule: %v, Err: %v ", rule.rule, err.Error()))
 		}
-		rule = ruleInfo{
-			rule: []string{"-i", ncutils.GetInterfaceName(), "-p", "tcp", "--dport", fmt.Sprint(sshserver.DefaultPort), "-m", "comment",
-				"--comment", netmakerSignature, "-j", "ACCEPT"},
-			table: defaultIpTable,
-			chain: aclInputRulesChain,
-		}
-		err = i.ipv4Client.Insert(rule.table, rule.chain, 1, rule.rule...)
-		if err != nil {
-			logger.Log(1, fmt.Sprintf("failed to add rule: %v, Err: %v ", rule.rule, err.Error()))
-		}
-		err = i.ipv6Client.Insert(rule.table, rule.chain, 1, rule.rule...)
-		if err != nil {
-			logger.Log(1, fmt.Sprintf("failed to add rule: %v, Err: %v ", rule.rule, err.Error()))
+		// Desktop never runs the embedded SSH server.
+		if !local.IsDesktopBuild() {
+			rule = ruleInfo{
+				rule: []string{"-i", ncutils.GetInterfaceName(), "-p", "tcp", "--dport", fmt.Sprint(sshserver.DefaultPort), "-m", "comment",
+					"--comment", netmakerSignature, "-j", "ACCEPT"},
+				table: defaultIpTable,
+				chain: aclInputRulesChain,
+			}
+			err = i.ipv4Client.Insert(rule.table, rule.chain, 1, rule.rule...)
+			if err != nil {
+				logger.Log(1, fmt.Sprintf("failed to add rule: %v, Err: %v ", rule.rule, err.Error()))
+			}
+			err = i.ipv6Client.Insert(rule.table, rule.chain, 1, rule.rule...)
+			if err != nil {
+				logger.Log(1, fmt.Sprintf("failed to add rule: %v, Err: %v ", rule.rule, err.Error()))
+			}
 		}
 	}
 
