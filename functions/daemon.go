@@ -36,6 +36,7 @@ import (
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
 	"github.com/gravitl/netmaker/models"
+	nmncutils "github.com/gravitl/netmaker/netclient/ncutils"
 	"github.com/gravitl/netmaker/schema"
 	"golang.org/x/exp/slog"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -749,6 +750,8 @@ func deriveTrafficKey(server *config.Server) ([]byte, error) {
 
 // decryptServerMsg decrypts a message published by serverName, trying each
 // scheme the server may have used to encrypt it, newest first:
+//  0. AES-GCM with a hybrid X25519 + ML-KEM key. Once the server has confirmed
+//     the ML-KEM exchange this is the only scheme accepted.
 //  1. AES-GCM with a key derived via ECDH (current servers).
 //  2. AES-GCM with the host's raw public key as the key (servers on
 //     v0.30.0-v1.7.x only). The "key" is public, so this scheme gives no
@@ -764,6 +767,19 @@ func decryptServerMsg(serverName string, payload []byte) ([]byte, error) {
 	server := config.GetServer(serverName)
 	if server == nil {
 		return nil, fmt.Errorf("server config is nil for %s", serverName)
+	}
+
+	if server.HybridSecret != nil {
+		hybridKey, err := deriveHybridTrafficKey(server, nmncutils.HybridServerToHost)
+		if err == nil {
+			var data []byte
+			if data, err = decryptAESGCM(hybridKey[:], payload); err == nil {
+				return unzipPayload(data)
+			}
+		}
+		if usesHybridTrafficKey(server) {
+			return nil, fmt.Errorf("could not decrypt message with hybrid traffic key: %w", err)
+		}
 	}
 
 	key, keyErr := deriveTrafficKey(server)
