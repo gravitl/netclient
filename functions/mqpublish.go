@@ -173,11 +173,7 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 			ipv6PrefixChanged := false
 			prevIP4 := cloneIP(config.HostPublicIP)
 			prevIP6 := cloneIP(config.HostPublicIP6)
-			var prevEp4, prevEp6 net.IP
-			if nc := config.Netclient(); nc != nil {
-				prevEp4 = cloneIP(nc.EndpointIP)
-				prevEp6 = cloneIP(nc.EndpointIPv6)
-			}
+			before := config.HostSnapshot()
 			if ip4 != nil && ip4.To4() != nil && !ip4.IsUnspecified() && !config.HostPublicIP.Equal(ip4) {
 				slog.Debug("IP CHECKIN 1", "ipv4", ip4, "HostPublicIP", config.HostPublicIP)
 				config.HostPublicIP = ip4
@@ -205,20 +201,21 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 			// Do not publish if exit became wanted after adopt — otherwise the
 			// server learns the exit's public IP as this host's endpoint.
 			if shouldSkipPublicIPDetection() {
-				restorePublicIPProbe(prevIP4, prevIP6, prevEp4, prevEp6)
+				restorePublicIPProbe(before, before.EndpointIP, before.EndpointIPv6, prevIP4, prevIP6)
 				logger.Log(0, "discarding public IP change; exit wanted or routing active before publish")
 				continue
 			}
 			// Always publish endpoint updates. HardRestart only for underlay
 			// network changes: IPv4 change, or IPv6 /64 prefix change. Same-/64
 			// IPv6 flips are privacy/temporary address rotation — publish only.
+			expected4, expected6 := config.HostPublicIP, config.HostPublicIP6
 			updErr := UpdateHostSettings(true)
 			if updErr != nil {
 				slog.Warn("failed to update host settings", updErr.Error())
 				// Tenant/auth dead: ForceLogout (Desktop) and do not HardRestart —
 				// restart loops with empty wg while publish keeps failing.
 				if HandleHostTenantAuthFailure(updErr) {
-					restorePublicIPProbe(prevIP4, prevIP6, prevEp4, prevEp6)
+					restorePublicIPProbe(before, expected4, expected6, prevIP4, prevIP6)
 					continue
 				}
 			}
@@ -239,7 +236,7 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 				// (server may already have the publish — next healthy check-in
 				// republishes underlay once exit is cleared).
 				if shouldSkipPublicIPDetection() {
-					restorePublicIPProbe(prevIP4, prevIP6, prevEp4, prevEp6)
+					restorePublicIPProbe(before, expected4, expected6, prevIP4, prevIP6)
 					continue
 				}
 				logger.Log(0, "restarting netclient due to network change...")
@@ -270,30 +267,16 @@ func cloneIP(ip net.IP) net.IP {
 	return append(net.IP(nil), ip...)
 }
 
+var writeProbeConfig = config.WriteNetclientConfig
+
 // restorePublicIPProbe rolls back HostPublicIP and EndpointIP after an aborted
 // STUN adopt (exit wanted mid-path, or tenant/auth failure after UpdateHostSettings).
-func restorePublicIPProbe(prevIP4, prevIP6, prevEp4, prevEp6 net.IP) {
-	config.HostPublicIP = prevIP4
-	config.HostPublicIP6 = prevIP6
-	nc := config.Netclient()
-	if nc == nil {
-		return
-	}
-	epChanged := !ipEqualOrBothNil(nc.EndpointIP, prevEp4) || !ipEqualOrBothNil(nc.EndpointIPv6, prevEp6)
-	nc.EndpointIP = prevEp4
-	nc.EndpointIPv6 = prevEp6
-	if epChanged {
-		if err := config.WriteNetclientConfig(); err != nil {
+func restorePublicIPProbe(before schema.Host, expected4, expected6, prev4, prev6 net.IP) {
+	if config.RestoreHostProbe(before, expected4, expected6, prev4, prev6) {
+		if err := writeProbeConfig(); err != nil {
 			slog.Warn("failed to persist endpoint rollback after aborted IP probe", "error", err)
 		}
 	}
-}
-
-func ipEqualOrBothNil(a, b net.IP) bool {
-	if len(a) == 0 && len(b) == 0 {
-		return true
-	}
-	return a.Equal(b)
 }
 
 // shouldSkipPublicIPDetection suppresses STUN while exit routing is installed,
@@ -378,6 +361,9 @@ func reprobeIfLost(ctx context.Context, proto int, ip net.IP, hadPrev bool) net.
 	return nil
 }
 
+var prepareHostUpdate = buildHostUpdatePayload
+var publishHostMessage = publish
+
 // hostUpdateWithServer - used to send host updates to server via restful api.
 // timeout > 0 is a single attempt; logout and disconnect pass it so a dead
 // control-plane path cannot block the user on the default retry budget.
@@ -386,10 +372,7 @@ func hostUpdateWithServer(server *config.Server, hu models.HostUpdate) error {
 }
 
 func hostUpdateWithServerTimeout(server *config.Server, hu models.HostUpdate, timeout time.Duration) error {
-	host := config.Netclient()
-	if host == nil {
-		return fmt.Errorf("no configured host found")
-	}
+	host := &config.Config{Host: config.HostSnapshot()}
 	var token string
 	var err error
 	// Timed path (logout/disconnect): split auth vs PUT so a 5–10s publish
@@ -408,14 +391,13 @@ func hostUpdateWithServerTimeout(server *config.Server, hu models.HostUpdate, ti
 	if err != nil {
 		return err
 	}
-	hu.Host = host.Host
-
-	url := fmt.Sprintf("https://%s/api/v1/fallback/host/%s", server.API, host.ID.String())
+	hu.Host = config.HostSnapshot()
+	payload := prepareHostUpdate(hu)
+	url := fmt.Sprintf("https://%s/api/v1/fallback/host/%s", server.API, hu.Host.ID.String())
 	headers := make(http.Header)
 	headers.Set("Content-Type", "application/json")
-	auth.ApplyAPIHeaders(headers, token, host)
-	headers.Set(scope.HeaderTenantID, host.TenantID)
-	payload := buildHostUpdatePayload(hu)
+	auth.ApplyAPIHeaders(headers, token, &config.Config{Host: hu.Host})
+	headers.Set(scope.HeaderTenantID, hu.Host.TenantID)
 	putStart := time.Now()
 	if timed {
 		_, err = ncutils.SendRequestOnce(http.MethodPut, url, headers, payload, timeout)
@@ -518,16 +500,15 @@ func publishPeerSignal(signal models.Signal) error {
 
 // PublishHostUpdate - publishes host updates to server
 func PublishHostUpdate(server string, hostAction models.HostMqAction) error {
-	hostCfg := config.Netclient()
 	hostUpdate := models.HostUpdate{
 		Action: hostAction,
-		Host:   hostCfg.Host,
+		Host:   config.HostSnapshot(),
 	}
-	data, err := json.Marshal(buildHostUpdatePayload(hostUpdate))
+	data, err := json.Marshal(prepareHostUpdate(hostUpdate))
 	if err != nil {
 		return err
 	}
-	if err = publish(server, fmt.Sprintf("host/serverupdate/%s/%s", server, hostCfg.ID.String()), data, 1); err != nil {
+	if err = publishHostMessage(server, fmt.Sprintf("host/serverupdate/%s/%s", server, hostUpdate.Host.ID.String()), data, 1); err != nil {
 		return err
 	}
 	return nil
