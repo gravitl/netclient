@@ -86,7 +86,7 @@ func pqcPeerProvider() (localWGPK string, peers []pqc.ActualPeer, metricsPort in
 		metricsPort = server.MetricsPort
 	}
 	pqEnabled := peerEnablePQCByPubKey()
-	for _, p := range nc.HostPeers {
+	for _, p := range config.HostPeersSnapshot() {
 		ap := pqc.PeerFromWGConfig(p)
 		ap.EnablePQC = pqEnabled[p.PublicKey.String()]
 		peers = append(peers, ap)

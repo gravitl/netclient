@@ -25,12 +25,12 @@ func ClearEndpointCachesForRemovedPeers(peers []wgtypes.PeerConfig) {
 
 // HostPeerAllowedIPs returns AllowedIPs from non-removed host peers.
 func HostPeerAllowedIPs() []net.IPNet {
-	host := config.Netclient()
-	if host == nil {
-		return nil
-	}
+	return hostPeerAllowedIPs(config.HostPeersSnapshot())
+}
+
+func hostPeerAllowedIPs(peers []wgtypes.PeerConfig) []net.IPNet {
 	var out []net.IPNet
-	for _, p := range host.HostPeers {
+	for _, p := range peers {
 		if p.Remove {
 			continue
 		}
@@ -134,7 +134,7 @@ func restoreHostPeerPublishedEndpoint(peerPubKey string) {
 	if host == nil || peerPubKey == "" {
 		return
 	}
-	for _, p := range host.HostPeers {
+	for _, p := range config.HostPeersSnapshot() {
 		if p.Remove || p.PublicKey.String() != peerPubKey {
 			continue
 		}

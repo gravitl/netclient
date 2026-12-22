@@ -34,7 +34,7 @@ func NewNCIface(host *config.Config, nodes config.NodeMap) *NCIface {
 	firewallMark := host.FwMark
 	var peers []wgtypes.PeerConfig
 	if anyNodeConnected(nodes) {
-		peers = config.Netclient().HostPeers
+		peers = config.CleanHostPeers()
 	}
 	// on freebsd, calling wgcltl.Client.ConfigureDevice() with []Peers{} causes an ioctl error --> ioctl: bad address
 	if len(peers) == 0 {
@@ -70,7 +70,7 @@ func NewNCIface(host *config.Config, nodes config.NodeMap) *NCIface {
 			FirewallMark: &firewallMark,
 			ListenPort:   &host.ListenPort,
 			ReplacePeers: true,
-			Peers:        cleanUpPeers(peers),
+			Peers:        peers,
 		},
 	}
 	return &netmaker
@@ -253,15 +253,6 @@ func anyNodeConnected(nodes config.NodeMap) bool {
 		}
 	}
 	return false
-}
-
-func cleanUpPeers(peers []wgtypes.PeerConfig) []wgtypes.PeerConfig {
-	for i, peer := range peers {
-		if peer.Endpoint != nil && peer.Endpoint.IP == nil {
-			peers[i].Endpoint = nil
-		}
-	}
-	return peers
 }
 
 // EgressRouteMetric is the default OS route metric for egress CIDRs when the
@@ -544,7 +535,7 @@ func EnsureInternetGwRoutesAfterIfaceChange() {
 	if gw4 == nil && gw6 == nil {
 		return
 	}
-	igw, ok := FindInternetGwPeer(config.Netclient().HostPeers, gw4, gw6)
+	igw, ok := FindInternetGwPeer(config.HostPeersSnapshot(), gw4, gw6)
 	if !ok {
 		slog.Warn("exit peer not found; OS default routes not ensured after iface change",
 			"gw4", gw4, "gw6", gw6)
@@ -558,7 +549,7 @@ func EnsureInternetGwRoutesAfterIfaceChange() {
 
 // ReapplyInternetGw restores then sets the host default route via the exit peer.
 func ReapplyInternetGw(gw4, gw6 net.IP) {
-	igw, ok := FindInternetGwPeer(config.Netclient().HostPeers, gw4, gw6)
+	igw, ok := FindInternetGwPeer(config.HostPeersSnapshot(), gw4, gw6)
 	if !ok {
 		slog.Warn("exit peer not found; OS default routes not restored",
 			"gw4", gw4, "gw6", gw6)
@@ -579,7 +570,7 @@ func RefreshInternetGwHostPins() {
 	if gw4 == nil && gw6 == nil {
 		return
 	}
-	igw, ok := FindInternetGwPeer(config.Netclient().HostPeers, gw4, gw6)
+	igw, ok := FindInternetGwPeer(config.HostPeersSnapshot(), gw4, gw6)
 	if !ok {
 		return
 	}

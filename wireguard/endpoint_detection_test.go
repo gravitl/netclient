@@ -12,6 +12,75 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
+func TestNewNCIfaceCleansHostPeersWithoutMutatingInput(t *testing.T) {
+	defer config.UpdateHostPeers(config.HostPeersSnapshot())
+	prev := netmaker
+	defer func() { netmaker = prev }()
+	endpoint := &net.UDPAddr{Port: 51820}
+	valid := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 51820}
+	published := []wgtypes.PeerConfig{{Endpoint: endpoint}, {Endpoint: valid}}
+	config.UpdateHostPeers(published)
+	before := config.HostPeersSnapshot()
+	var node config.Node
+	node.Connected = true
+	iface := NewNCIface(&config.Config{}, config.NodeMap{"test": node})
+	require.Len(t, iface.Config.Peers, 2)
+	assert.Nil(t, iface.Config.Peers[0].Endpoint)
+	assert.Equal(t, valid, iface.Config.Peers[1].Endpoint)
+	assert.Equal(t, before, published)
+	assert.Equal(t, endpoint, before[0].Endpoint)
+	assert.Equal(t, iface.Config.Peers, config.HostPeersSnapshot())
+	iface.Config.Peers[1].Endpoint = nil
+	assert.Equal(t, valid, config.HostPeersSnapshot()[1].Endpoint)
+}
+
+func TestHostPeerReadsDuringUpdate(t *testing.T) {
+	defer config.UpdateHostPeers(config.HostPeersSnapshot())
+	_, subnet, err := net.ParseCIDR("192.0.2.0/24")
+	require.NoError(t, err)
+	peer := wgtypes.PeerConfig{PublicKey: wgtypes.Key{1}, AllowedIPs: []net.IPNet{*subnet}}
+	short := []wgtypes.PeerConfig{peer, peer}[:1]
+	removed := wgtypes.PeerConfig{PublicKey: wgtypes.Key{2}, Remove: true, AllowedIPs: peer.AllowedIPs}
+	long := []wgtypes.PeerConfig{removed, peer}
+	config.UpdateHostPeers(long)
+	require.False(t, ShouldReplace([]wgtypes.PeerConfig{peer, removed}))
+	require.Equal(t, peer.AllowedIPs, HostPeerAllowedIPs())
+
+	started := make(chan struct{})
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		config.UpdateHostPeers(long)
+		config.UpdateHostPeers(short)
+		close(started)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				config.UpdateHostPeers(long)
+				config.UpdateHostPeers(short)
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+
+	<-started
+	for range 1000 {
+		ShouldSkipEndpointDetection(peer.PublicKey.String())
+		if !ShouldReplace(long[:1]) {
+			t.Fatal("matched a peer list that was never published")
+		}
+		if got := HostPeerAllowedIPs(); len(got) != 1 || got[0].String() != subnet.String() {
+			t.Fatalf("got %v, want only %v", got, subnet)
+		}
+	}
+}
+
 func clearEndpointCache() {
 	cache.EndpointCache.Range(func(k, _ any) bool {
 		cache.EndpointCache.Delete(k)

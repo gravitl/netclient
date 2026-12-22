@@ -67,7 +67,7 @@ func validateWGHelloProof(hello uplink.ClientHello) error {
 	}
 	// Must be a configured WireGuard peer on this host.
 	foundPeer := false
-	for _, p := range config.Netclient().HostPeers {
+	for _, p := range config.HostPeersSnapshot() {
 		if p.PublicKey == clientPub {
 			foundPeer = true
 			break
