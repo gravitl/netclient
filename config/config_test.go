@@ -2,10 +2,16 @@ package config
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/gravitl/netmaker/schema"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 	"gopkg.in/yaml.v3"
 )
@@ -77,4 +83,72 @@ func TestClearNetclientTenantIDNoStamp(t *testing.T) {
 	})
 
 	assert.False(t, ClearNetclientTenantID())
+}
+
+var replacedConfig = Config{Host: schema.Host{ID: uuid.New(), Name: "one.example.com"}}
+var nextConfig = Config{Host: schema.Host{ID: replacedConfig.ID, Name: "two.example.com"}}
+
+// A reader must never see a gap between versions.
+func TestWriteAtomicKeepsTheFileWhileReplacing(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "netclient.json")
+	require.NoError(t, WriteJSONAtomic(file, replacedConfig, file+".lck", 0700))
+	previous, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.NoError(t, WriteJSONAtomic(file, nextConfig, file+".lck", 0700))
+	backup, err := os.ReadFile(file + ".bak")
+	require.NoError(t, err)
+	assert.Equal(t, string(previous), string(backup), "the backup keeps the previous version")
+	var reader sync.WaitGroup
+	reader.Go(func() {
+		for t.Context().Err() == nil {
+			if _, err := os.Stat(file); !assert.NoError(t, err, "netclient.json must remain visible during replacement") {
+				return
+			}
+		}
+	})
+	t.Cleanup(reader.Wait)
+	for i := 0; i < 1000; i++ {
+		require.NoError(t, WriteJSONAtomic(file, nextConfig, file+".lck", 0700))
+	}
+}
+
+func TestWriteAtomicKeepsGoodBackup(t *testing.T) {
+	for _, tc := range []struct {
+		current  string
+		versions []Config
+	}{
+		{"", []Config{replacedConfig}},
+		{"", []Config{{}, replacedConfig}}, // Startup initializes an empty host.
+		{"{", []Config{replacedConfig}},
+		{`{"name":[]}`, []Config{replacedConfig}},
+	} {
+		file := filepath.Join(t.TempDir(), "netclient.json")
+		if tc.current != "" {
+			require.NoError(t, os.WriteFile(file, []byte(tc.current), 0700))
+		}
+		backup := []byte(`{"name":"one.example.com"}`)
+		require.NoError(t, os.WriteFile(file+".bak", backup, 0700))
+		for _, version := range tc.versions {
+			require.NoError(t, WriteJSONAtomic(file, version, file+".lck", 0700))
+			got, err := os.ReadFile(file + ".bak")
+			require.NoError(t, err)
+			assert.Equal(t, backup, got)
+		}
+	}
+}
+
+func TestWriteAtomicFailsWhenTheBackupFails(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "netclient.json")
+	require.NoError(t, WriteJSONAtomic(file, replacedConfig, file+".lck", 0700))
+	previous, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(file+".bak", "keep"), 0700))
+	assert.Error(t, WriteJSONAtomic(file, nextConfig, file+".lck", 0700))
+	got, err := os.ReadFile(file)
+	require.NoError(t, err)
+	assert.Equal(t, string(previous), string(got), "netclient.json keeps the previous version")
+	assert.DirExists(t, filepath.Join(file+".bak", "keep"))
+	temps, err := filepath.Glob(file + ".*.tmp")
+	require.NoError(t, err)
+	assert.Empty(t, temps)
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -321,8 +322,21 @@ func ForgetDesiredNetwork(username, tenantID, network string) error {
 	return writeDesiredConnectionsLocked(store)
 }
 
+func readDesiredConnectionsFile(path string) ([]byte, error) {
+	if runtime.GOOS != "windows" {
+		return os.ReadFile(path)
+	}
+	// Root.ReadFile shares delete access so a writer can replace this file.
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return dir.ReadFile(filepath.Base(path))
+}
+
 func readDesiredConnectionsLocked() desiredConnectionsStore {
-	data, err := os.ReadFile(desiredConnectionsPath())
+	data, err := readDesiredConnectionsFile(desiredConnectionsPath())
 	if err != nil {
 		return desiredConnectionsStore{}
 	}
