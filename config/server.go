@@ -57,6 +57,9 @@ type Server struct {
 	// for LAN underlay pins (and DNS answers) while an internet exit is active.
 	CachedAPIAddrs    []string `json:"cached_api_addrs,omitempty"`
 	CachedBrokerAddrs []string `json:"cached_broker_addrs,omitempty"`
+	// HybridSecret is this host's ML-KEM exchange with the server. It is only changed
+	// through EnsureHybridSecret and ConfirmHybridSecret.
+	HybridSecret *HybridSecret `json:"hybrid_secret,omitempty"`
 }
 
 // TurnConfig - struct to hold turn server config
@@ -109,9 +112,7 @@ func WriteServerConfig() error {
 
 // SaveServer updates the server map with current server struct and writes map to disk
 func SaveServer(name string, server Server) error {
-	serverMutex.Lock()
-	Servers[name] = server
-	serverMutex.Unlock()
+	UpdateServer(name, server)
 	return WriteServerConfig()
 }
 
@@ -119,6 +120,12 @@ func SaveServer(name string, server Server) error {
 func UpdateServer(name string, server Server) {
 	serverMutex.Lock()
 	defer serverMutex.Unlock()
+	// Race condition fix: callers often write back a copy of the server they
+	// took earlier, which could undo a newer ML-KEM exchange. Hybrid is only
+	// changed through EnsureHybridSecret and ConfirmHybridSecret.
+	if current, ok := Servers[name]; ok {
+		server.HybridSecret = current.HybridSecret
+	}
 	Servers[name] = server
 }
 
