@@ -245,11 +245,43 @@ func Netclient() *Config {
 	return &netclient
 }
 
+// HostSnapshot returns a shallow copy of the current host.
+func HostSnapshot() schema.Host {
+	netclientCfgMutex.RLock()
+	defer netclientCfgMutex.RUnlock()
+	return netclient.Host
+}
+
 // IsUserOwnedDevice reports whether this host was registered by an end user
 // (Desktop/device flow). User devices are not gateways/relays/egress routers.
 func IsUserOwnedDevice() bool {
 	nc := Netclient()
 	return nc != nil && strings.TrimSpace(nc.OwnerUsername) != ""
+}
+
+// RestoreHostProbe restores cached addresses for the same host. It restores
+// each dynamic endpoint only if it still matches the probe.
+// It reports whether the caller needs to persist a change.
+func RestoreHostProbe(before schema.Host, expected4, expected6, prev4, prev6 net.IP) bool {
+	netclientCfgMutex.Lock()
+	defer netclientCfgMutex.Unlock()
+	if netclient.ID != before.ID {
+		return false
+	}
+	HostPublicIP, HostPublicIP6 = prev4, prev6
+	if netclient.IsStatic {
+		return false
+	}
+	changed := false
+	if netclient.EndpointIP.Equal(expected4) && !expected4.Equal(before.EndpointIP) {
+		netclient.EndpointIP = before.EndpointIP
+		changed = true
+	}
+	if netclient.EndpointIPv6.Equal(expected6) && !expected6.Equal(before.EndpointIPv6) {
+		netclient.EndpointIPv6 = before.EndpointIPv6
+		changed = true
+	}
+	return changed
 }
 
 // SetEnablePQC updates the local EnablePQC flag under the config mutex.
