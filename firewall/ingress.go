@@ -46,6 +46,8 @@ func ProcessIngressUpdate(server string, ingressUpdate map[string]models.Ingress
 }
 
 func RemoveIngressRoutingRules(server string) {
+	fwMutex.Lock()
+	defer fwMutex.Unlock()
 	if fwCrtl == nil {
 		return
 	}

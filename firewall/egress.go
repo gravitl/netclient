@@ -117,6 +117,8 @@ func SetEgressRoutes(server string, egressUpdate map[string]models.EgressInfo) e
 
 // DeleteEgressGwRoutes - deletes egress routes for the gateway
 func DeleteEgressGwRoutes(server string) {
+	fwMutex.Lock()
+	defer fwMutex.Unlock()
 	if fwCrtl == nil {
 		return
 	}
