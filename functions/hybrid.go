@@ -1,6 +1,9 @@
 package functions
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 
 	"github.com/gravitl/netclient/config"
@@ -21,9 +24,33 @@ func serverSupportsHybrid(server *config.Server) bool {
 }
 
 // usesHybridTrafficKey reports whether messages to and from server must use the
-// hybrid key: its version supports it and it has stored our ML-KEM ciphertext.
+// hybrid key: its version supports it, it has stored our ML-KEM ciphertext, and
+// that ciphertext was made for the server's current ML-KEM key. An empty key
+// only means the server didn't send one this time, so it changes nothing.
 func usesHybridTrafficKey(server *config.Server) bool {
-	return server.HybridSecret != nil && server.HybridSecret.Confirmed && serverSupportsHybrid(server)
+	hybrid := server.HybridSecret
+	if hybrid == nil || !hybrid.Confirmed || !serverSupportsHybrid(server) {
+		return false
+	}
+	return len(server.MLKEMKey) == 0 || bytes.Equal(hybrid.ServerKey, server.MLKEMKey)
+}
+
+// serverStoredCiphertext reports whether a host update response shows that the
+// server stored ciphertext: it carries the SHA-256 of what the server stored.
+func serverStoredCiphertext(response *bytes.Buffer, ciphertext []byte) bool {
+	if response == nil {
+		return false
+	}
+	var body struct {
+		Response struct {
+			MLKEMCiphertextSHA256 []byte `json:"mlkem_ciphertext_sha256"`
+		}
+	}
+	if err := json.Unmarshal(response.Bytes(), &body); err != nil {
+		return false
+	}
+	sum := sha256.Sum256(ciphertext)
+	return bytes.Equal(body.Response.MLKEMCiphertextSHA256, sum[:])
 }
 
 // deriveHybridTrafficKey computes the hybrid key shared with server for one direction.
