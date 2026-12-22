@@ -409,6 +409,7 @@ func hostUpdateWithServerTimeout(server *config.Server, hu models.HostUpdate, ti
 		return err
 	}
 	hu.Host = host.Host
+	hu.MLKEMCiphertext = hybridCiphertextFor(server, hu.Action)
 
 	url := fmt.Sprintf("https://%s/api/v1/fallback/host/%s", server.API, host.ID.String())
 	headers := make(http.Header)
@@ -431,8 +432,14 @@ func hostUpdateWithServerTimeout(server *config.Server, hu models.HostUpdate, ti
 			logMDMDenialOnce()
 			return denyErr
 		}
+		return err
 	}
-	return err
+	if len(hu.MLKEMCiphertext) > 0 {
+		if err := config.ConfirmHybridSecret(server.Name, hu.MLKEMCiphertext); err != nil {
+			slog.Warn("failed to save hybrid traffic key state", "server", server.Name, "error", err)
+		}
+	}
+	return nil
 }
 
 // mdmDenialOnce throttles MDM denial messaging so each check-in cycle does
