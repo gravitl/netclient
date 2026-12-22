@@ -70,6 +70,9 @@ func GetMacAddr() ([]net.HardwareAddr, error) {
 			as = append(as, ifa.HardwareAddr)
 		}
 	}
+	if len(as) == 0 {
+		return nil, errors.New("no MAC address found on non-loopback interfaces")
+	}
 	return as, nil
 }
 
