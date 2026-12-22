@@ -147,17 +147,26 @@ func Daemon() {
 // desktop API keeps serving the GUI during first-time registration.
 func resetDaemonInProcess(cancel context.CancelFunc, wg *sync.WaitGroup) context.CancelFunc {
 	slog.Info("received reset")
+	slog.Debug("[pqc] reset: stopping dns/flow")
 	dns.GetDNSServerInstance().Stop()
 	_ = flow.GetManager().Stop()
+	slog.Debug("[pqc] reset: flushing firewall")
 	config.FwClose()
+	slog.Debug("[pqc] reset: firewall flushed")
 	checkAndRestoreDefaultGateway()
+	slog.Debug("[pqc] reset: stopping PQC manager")
+	preparePQCDaemonReset()
+	slog.Debug("[pqc] reset: PQC manager stopped")
 	rebuilt := wireguard.BeginIfaceRebuild()
+	slog.Debug("[pqc] reset: closing daemon routines")
 	closeRoutines([]context.CancelFunc{
 		cancel,
 	}, wg)
+	slog.Debug("[pqc] reset: daemon routines closed")
 	slog.Info("resetting daemon")
 	cancel = startGoRoutines(wg)
 	rebuilt()
+	slog.Debug("[pqc] reset: daemon routines restarted")
 	return cancel
 }
 
@@ -175,6 +184,7 @@ func checkAndRestoreDefaultGateway() {
 func closeRoutines(closers []context.CancelFunc, wg *sync.WaitGroup) {
 	// Stop TCP uplink before cancelling daemon ctx / closing the iface so
 	// userspace Device.Close is not blocked on Bind.Send or proxy sessions.
+	slog.Debug("[pqc] closeRoutines: stopping TCP uplink")
 	slog.Debug("closeRoutines: StopAllTCPUplink")
 	StopAllTCPUplink()
 
@@ -184,7 +194,9 @@ func closeRoutines(closers []context.CancelFunc, wg *sync.WaitGroup) {
 	if Mqclient != nil {
 		Mqclient.Disconnect(250)
 	}
+	slog.Debug("[pqc] closeRoutines: waiting for daemon goroutines")
 	wg.Wait()
+	slog.Debug("[pqc] closeRoutines: daemon goroutines stopped")
 	// Drop site-egress OS routes while the netmaker adapter still exists.
 	// Wiping EgressRouteCache alone (below) left Windows CIDRs installed after
 	// service stop / SIGHUP — same sticky-route issue as Desktop quit.
@@ -210,8 +222,10 @@ func closeRoutines(closers []context.CancelFunc, wg *sync.WaitGroup) {
 		"userspaceWG", userspace,
 		"portFree", ncutils.IsPortFree(listenPort))
 	iface := wireguard.GetInterface()
+	slog.Debug("[pqc] closeRoutines: closing interface")
 	closeStart := time.Now()
 	iface.Close()
+	slog.Debug("[pqc] closeRoutines: interface closed")
 	slog.Debug("closeRoutines: after Close",
 		"elapsed", time.Since(closeStart),
 		"portFree", ncutils.IsPortFree(listenPort))
@@ -451,6 +465,9 @@ func startGoRoutines(wg *sync.WaitGroup) context.CancelFunc {
 	if err := nc.Configure(); err != nil {
 		slog.Error("error configuring netclient interface", "error", err)
 	}
+	if nc := config.Netclient(); nc != nil && nc.EnablePQC {
+		initPQCManager(ctx)
+	}
 	wireguard.SetPeers(true)
 	if config.AnyNodeConnected() {
 		if len(pullresp.EgressRoutes) > 0 {
@@ -498,6 +515,8 @@ func startGoRoutines(wg *sync.WaitGroup) context.CancelFunc {
 	wg.Add(1)
 	go Checkin(ctx, wg)
 	networking.InitialiseIfaceMetricsServer(ctx, wg)
+	slog.Debug("[pqc] daemon starting PQC init")
+	initPQCManager(ctx)
 	wg.Add(1)
 	go watchPeerConnections(ctx, wg)
 	if server.IsPro {
