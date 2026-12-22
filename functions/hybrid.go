@@ -19,8 +19,8 @@ func serverSupportsHybrid(server *config.Server) bool {
 	if server.Version == "" {
 		return false
 	}
-	supported, err := versionLessThan(nmncutils.LastClassicTrafficKeyVersion, server.Version)
-	return err == nil && supported
+	older, err := versionLessThan(server.Version, nmncutils.HybridTrafficKeyMinVersion)
+	return err == nil && !older
 }
 
 // usesHybridTrafficKey reports whether messages to and from server must use the
