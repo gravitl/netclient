@@ -22,6 +22,7 @@ import (
 	"github.com/gravitl/netclient/wireguard"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/models"
+	nmncutils "github.com/gravitl/netmaker/netclient/ncutils"
 	"github.com/gravitl/netmaker/schema"
 	"github.com/gravitl/netmaker/scope"
 	"github.com/gravitl/netmaker/utils"
@@ -613,7 +614,16 @@ func publish(serverName, dest string, msg []byte, qos byte) error {
 	if err != nil {
 		return err
 	}
-	encrypted, err := Chunk(msg, serverPubKey, privateKey)
+	var encrypted []byte
+	if usesHybridTrafficKey(server) {
+		key, keyErr := deriveHybridTrafficKey(server, nmncutils.HybridHostToServer)
+		if keyErr != nil {
+			return keyErr
+		}
+		encrypted, err = nmncutils.BoxSealWithKey(msg, key)
+	} else {
+		encrypted, err = Chunk(msg, serverPubKey, privateKey)
+	}
 	if err != nil {
 		return err
 	}
