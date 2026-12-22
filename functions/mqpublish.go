@@ -78,6 +78,11 @@ const (
 // metricTicker - metrics collection interval in minutes
 var metricTicker = time.NewTicker(time.Minute * time.Duration(15))
 var ipTicker = time.NewTicker(time.Second * time.Duration(15))
+var checkInReadNodes = config.ReadNodeConfig
+var checkInReadServers = config.ReadServerConf
+var checkInInterfaces = ncutils.GetInterfaces
+var checkInDefault = getDefaultInterface
+var checkInWrite = config.WriteNetclientConfig
 
 // Checkin  -- go routine that checks for public or local ip changes, publishes changes
 //
@@ -631,8 +636,8 @@ func publish(serverName, dest string, msg []byte, qos byte) error {
 
 // UpdateHostSettings - checks local host settings, if different, mod config and publish
 func UpdateHostSettings(fallback bool) error {
-	_ = config.ReadNodeConfig()
-	_ = config.ReadServerConf()
+	_ = checkInReadNodes()
+	_ = checkInReadServers()
 	logger.Log(3, "checkin with server(s)")
 	var (
 		err                error
@@ -645,77 +650,79 @@ func UpdateHostSettings(fallback bool) error {
 	if server == nil {
 		return errors.New("server config is nil")
 	}
-	if !config.Netclient().IsStatic {
+	before := config.HostSnapshot()
+	host := config.Config{Host: before}
+	if !host.IsStatic {
 		if config.HostPublicIP != nil && !config.HostPublicIP.IsUnspecified() {
-			if !config.Netclient().EndpointIP.Equal(config.HostPublicIP) {
-				logger.Log(0, "endpoint has changed from", config.Netclient().EndpointIP.String(), "to", config.HostPublicIP.String())
-				config.Netclient().EndpointIP = config.HostPublicIP
+			if !host.EndpointIP.Equal(config.HostPublicIP) {
+				logger.Log(0, "endpoint has changed from", host.EndpointIP.String(), "to", config.HostPublicIP.String())
+				host.EndpointIP = config.HostPublicIP
 				publishMsg = true
 				endpointHasChanged = true
 			}
 		} else {
-			if config.Netclient().EndpointIP != nil {
-				config.Netclient().EndpointIP = nil
+			if host.EndpointIP != nil {
+				host.EndpointIP = nil
 				publishMsg = true
 				endpointHasChanged = true
 			}
 		}
 	}
 
-	if !config.Netclient().IsStatic {
+	if !host.IsStatic {
 		if config.HostPublicIP6 != nil && config.HostPublicIP6.To4() != nil {
 			// IPv4 was stored as endpoint6 when the family check used To16().
 			config.HostPublicIP6 = nil
 		}
 		if config.HostPublicIP6 != nil && config.HostPublicIP6.To4() == nil && !config.HostPublicIP6.IsUnspecified() {
-			if !config.Netclient().EndpointIPv6.Equal(config.HostPublicIP6) {
-				logger.Log(0, "endpoint6 has changed from", config.Netclient().EndpointIPv6.String(), "to", config.HostPublicIP6.String())
-				config.Netclient().EndpointIPv6 = config.HostPublicIP6
+			if !host.EndpointIPv6.Equal(config.HostPublicIP6) {
+				logger.Log(0, "endpoint6 has changed from", host.EndpointIPv6.String(), "to", config.HostPublicIP6.String())
+				host.EndpointIPv6 = config.HostPublicIP6
 				publishMsg = true
 				endpointHasChanged = true
 			}
 		} else {
-			if config.Netclient().EndpointIPv6 != nil {
-				config.Netclient().EndpointIPv6 = nil
+			if host.EndpointIPv6 != nil {
+				host.EndpointIPv6 = nil
 				publishMsg = true
 				endpointHasChanged = true
 			}
 		}
 	}
 
-	if config.WgPublicListenPort != 0 && config.Netclient().WgPublicListenPort != config.WgPublicListenPort {
-		if !config.Netclient().IsStaticPort {
-			config.Netclient().WgPublicListenPort = config.WgPublicListenPort
+	if config.WgPublicListenPort != 0 && host.WgPublicListenPort != config.WgPublicListenPort {
+		if !host.IsStaticPort {
+			host.WgPublicListenPort = config.WgPublicListenPort
 		} else {
-			config.Netclient().WgPublicListenPort = config.Netclient().ListenPort
+			host.WgPublicListenPort = host.ListenPort
 		}
 		publishMsg = true
 	}
 
-	if config.HostNatType != "" && config.Netclient().NatType != config.HostNatType {
-		config.Netclient().NatType = config.HostNatType
+	if config.HostNatType != "" && host.NatType != config.HostNatType {
+		host.NatType = config.HostNatType
 		publishMsg = true
 	}
 
-	ip, err := ncutils.GetInterfaces()
+	ip, err := checkInInterfaces()
 	if err != nil {
 		logger.Log(0, "failed to retrieve local interfaces during check-in", err.Error())
 	} else {
 		if ip != nil {
-			if len(ip) != len(config.Netclient().Interfaces) {
-				config.Netclient().Interfaces = ip
+			if len(ip) != len(host.Interfaces) {
+				host.Interfaces = ip
 				publishMsg = true
 			}
 		}
 	}
-	defaultInterface, err := getDefaultInterface()
+	defaultInterface, err := checkInDefault()
 	if err != nil {
 		logger.Log(0, "default gateway not found", err.Error())
 	} else {
-		if defaultInterface != config.Netclient().DefaultInterface &&
+		if defaultInterface != host.DefaultInterface &&
 			defaultInterface != ncutils.GetInterfaceName() {
 			publishMsg = true
-			config.Netclient().DefaultInterface = defaultInterface
+			host.DefaultInterface = defaultInterface
 			logger.Log(0, "default interface has changed to", defaultInterface)
 		}
 	}
@@ -726,25 +733,26 @@ func UpdateHostSettings(fallback bool) error {
 	// Skip geo while exit routing is up — GetGeoInfo egresses through the exit
 	// and would overwrite this host's location with the exit node's.
 	if !wireguard.IGWRoutingActive() &&
-		(config.Netclient().Location == "" ||
-			config.Netclient().CountryCode == "" || endpointHasChanged) {
+		(host.Location == "" ||
+			host.CountryCode == "" || endpointHasChanged) {
 		geoInfo, err := utils.GetGeoInfo()
 		if err == nil {
-			if config.Netclient().Location != geoInfo.Location {
+			if host.Location != geoInfo.Location {
 				logger.Log(0, "setting location")
-				config.Netclient().Location = geoInfo.Location
+				host.Location = geoInfo.Location
 				publishMsg = true
 			}
-			if config.Netclient().CountryCode != geoInfo.CountryCode {
+			if host.CountryCode != geoInfo.CountryCode {
 				logger.Log(0, "setting country code")
-				config.Netclient().CountryCode = geoInfo.CountryCode
+				host.CountryCode = geoInfo.CountryCode
 				publishMsg = true
 			}
 		}
 	}
 
 	if publishMsg {
-		if err := config.WriteNetclientConfig(); err != nil {
+		config.ApplyHostSettings(before, host.Host)
+		if err := checkInWrite(); err != nil {
 			return err
 		}
 		slog.Info("publishing host update for endpoint changes")

@@ -31,6 +31,78 @@ func TestHostPeersSnapshot(t *testing.T) {
 	assert.Nil(t, HostPeersSnapshot())
 }
 
+func TestConcurrentHostPortUpdates(t *testing.T) {
+	defer UpdateNetclient(*Netclient())
+	probe, free, persist := probeHostPort, hostPortFree, persistHost
+	t.Cleanup(func() { probeHostPort, hostPortFree, persistHost = probe, free, persist })
+	var initial Config
+	initial.ListenPort = 10001
+	UpdateNetclient(initial)
+	probeHostPort = func(string) (int, error) {
+		if hostUpdateMutex.TryLock() {
+			hostUpdateMutex.Unlock()
+			t.Error("port probe outside serialized host update")
+		}
+		return initial.ListenPort, nil
+	}
+	persistHost = func() error { return nil }
+	first, second := initial.Host, initial.Host
+	first.ListenPort, second.ListenPort = 10002, 10003
+	started, done := make(chan struct{}), make(chan struct{})
+	hostPortFree = func(port int) bool {
+		if port == first.ListenPort {
+			// Let the next update arrive while the first port check is pending.
+			go func() {
+				close(started)
+				UpdateHost(&second)
+				close(done)
+			}()
+			<-started
+		}
+		return true
+	}
+	_, restart, _ := UpdateHost(&first)
+	<-done
+	assert.True(t, restart)
+	assert.Equal(t, initial.ListenPort, second.ListenPort)
+	assert.Equal(t, initial.ListenPort, HostSnapshot().ListenPort)
+}
+
+func TestCheckInDuringHostUpdate(t *testing.T) {
+	defer UpdateNetclient(*Netclient())
+	UpdateNetclient(Config{})
+	before := HostSnapshot()
+	next, settings := before, before
+	settings.DefaultInterface = "uplink"
+	settings.CountryCode = "ZZ"
+	settings.EndpointIP = net.ParseIP("192.0.2.2")
+	settings.EndpointIPv6 = net.ParseIP("2001:db8::2")
+	done := make(chan struct{})
+	go func() {
+		var server Config
+		mergeHost(&server.Host)
+		close(done)
+	}()
+	ApplyHostSettings(before, settings)
+	<-done
+	mergeHost(&next)
+	assert.Equal(t, settings.EndpointIP, HostSnapshot().EndpointIP)
+	assert.Equal(t, settings.EndpointIPv6, HostSnapshot().EndpointIPv6)
+
+	next.IsStatic = true
+	next.EndpointIP = net.ParseIP("192.0.2.1")
+	next.EndpointIPv6 = net.ParseIP("2001:db8::1")
+	next.ListenPort = 10003
+	mergeHost(&next)
+	ApplyHostSettings(before, settings)
+	got := HostSnapshot()
+	assert.Equal(t, next.ListenPort, got.ListenPort)
+	assert.Equal(t, next.EndpointIP, got.EndpointIP)
+	assert.Equal(t, next.EndpointIPv6, got.EndpointIPv6)
+	assert.Equal(t, "uplink", got.DefaultInterface)
+	assert.Equal(t, "ZZ", got.CountryCode)
+}
+
 func TestReadNetclientConfig(t *testing.T) {
 	var err error
 	type ConfigMin struct {
