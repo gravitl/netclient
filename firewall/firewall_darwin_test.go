@@ -4,6 +4,7 @@
 package firewall
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -36,6 +37,23 @@ func TestDarwinInboundDenyRulesFallsBackWhenPortUnset(t *testing.T) {
 	assert.Contains(t, rules, "port 51821")
 }
 
+func TestDarwinInboundDenyRulesFallsBackWhenPortOutOfRange(t *testing.T) {
+	tests := []struct {
+		name        string
+		metricsPort int
+	}{
+		{name: "above max tcp port", metricsPort: 70000},
+		{name: "negative", metricsPort: -1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rules := darwinInboundDenyRules("utun69", tt.metricsPort)
+			assert.Contains(t, rules, "port 51821")
+			assert.NotContains(t, rules, "port 70000")
+		})
+	}
+}
+
 func TestDarwinMetricsPort(t *testing.T) {
 	const serverName = "darwin-metrics-port-test"
 	previousServer := config.GetServer(serverName)
@@ -52,14 +70,24 @@ func TestDarwinMetricsPort(t *testing.T) {
 	config.CurrServer = ""
 	assert.Equal(t, darwinDefaultMetricsPort, darwinMetricsPort())
 
-	config.UpdateServer(serverName, config.Server{
-		ServerConfig: models.ServerConfig{MetricsPort: 0},
-	})
+	tests := []struct {
+		name        string
+		metricsPort int
+		want        int
+	}{
+		{name: "unset", metricsPort: 0, want: darwinDefaultMetricsPort},
+		{name: "configured", metricsPort: 51822, want: 51822},
+		{name: "above max tcp port", metricsPort: 70000, want: darwinDefaultMetricsPort},
+	}
 	config.CurrServer = serverName
-	assert.Equal(t, darwinDefaultMetricsPort, darwinMetricsPort())
-
-	config.UpdateServer(serverName, config.Server{
-		ServerConfig: models.ServerConfig{MetricsPort: 51822},
-	})
-	assert.Equal(t, 51822, darwinMetricsPort())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config.UpdateServer(serverName, config.Server{
+				ServerConfig: models.ServerConfig{MetricsPort: tt.metricsPort},
+			})
+			assert.Equal(t, tt.want, darwinMetricsPort())
+			rules := darwinInboundDenyRules("utun69", darwinMetricsPort())
+			assert.Contains(t, rules, fmt.Sprintf("port %d", tt.want))
+		})
+	}
 }

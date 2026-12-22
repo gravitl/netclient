@@ -110,7 +110,7 @@ func (d *darwinFirewall) clearInboundDenyLocked() error {
 
 // darwinMetricsPort returns the TCP port peers use for overlay metrics/PQC.
 func darwinMetricsPort() int {
-	if server := config.GetServer(config.CurrServer); server != nil && server.MetricsPort > 0 {
+	if server := config.GetServer(config.CurrServer); server != nil && server.MetricsPort > 0 && server.MetricsPort <= 65535 {
 		return server.MetricsPort
 	}
 	return darwinDefaultMetricsPort
@@ -121,7 +121,7 @@ func darwinMetricsPort() int {
 // traffic). macOS pf is last-match-wins, so the metrics pass follows the block.
 func darwinInboundDenyRules(iface string, metricsPort int) string {
 	iface = strings.TrimSpace(iface)
-	if metricsPort <= 0 {
+	if metricsPort <= 0 || metricsPort > 65535 {
 		metricsPort = darwinDefaultMetricsPort
 	}
 	var b strings.Builder
