@@ -49,7 +49,7 @@ func desiredConnectionsPath() string {
 }
 
 func desiredConnectionsLockPath() string {
-	return filepath.Join(os.TempDir(), desiredConnectionsLockfile)
+	return filepath.Join(filepath.Dir(desiredConnectionsPath()), desiredConnectionsLockfile)
 }
 
 // sessionUserTenant normalizes identity for desired-state keys.

@@ -242,8 +242,7 @@ func InitConfig(viper *viper.Viper) {
 		ncutils.SetInterfaceName(config.Netclient().Interface)
 	}
 	setupLogging(viper)
-	config.ReadNodeConfig()
-	config.ReadServerConf()
+	readNodeAndServerConfig()
 	config.SetServerCtx()
 	checkConfig()
 	//check netclient dirs exist
@@ -258,6 +257,15 @@ func InitConfig(viper *viper.Viper) {
 		} else {
 			logger.FatalLog("could not create /etc/netclient dir" + err.Error())
 		}
+	}
+}
+
+func readNodeAndServerConfig() {
+	if err := config.ReadNodeConfig(); err != nil && !os.IsNotExist(err) {
+		logger.FatalLog("cannot read node configuration", err.Error())
+	}
+	if err := config.ReadServerConf(); err != nil && !os.IsNotExist(err) {
+		logger.FatalLog("cannot read server configuration", err.Error())
 	}
 }
 
@@ -447,8 +455,7 @@ func checkConfig() {
 			logger.FatalLog("could not save netclient config " + err.Error())
 		}
 	}
-	_ = config.ReadServerConf()
-	_ = config.ReadNodeConfig()
+	readNodeAndServerConfig()
 	if config.CurrServer != "" && !skipServerValidation {
 		server := config.GetServer(config.CurrServer)
 		if server == nil {

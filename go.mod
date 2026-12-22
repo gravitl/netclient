@@ -10,6 +10,7 @@ require (
 	github.com/glendc/go-external-ip v0.1.0
 	github.com/gliderlabs/ssh v0.3.8
 	github.com/go-ping/ping v1.2.0
+	github.com/gofrs/flock v0.13.2
 	github.com/golang-jwt/jwt/v4 v4.5.2
 	github.com/google/nftables v0.3.0
 	github.com/google/uuid v1.6.0

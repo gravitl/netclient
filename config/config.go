@@ -2,6 +2,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/google/uuid"
 	"github.com/gravitl/netclient/ncutils"
 	"github.com/gravitl/netmaker/logger"
@@ -374,7 +376,7 @@ func ReadNetclientConfig() (*Config, error) {
 			netclientCfgMutex.Unlock()
 		}
 	}()
-	lockfile := filepath.Join(os.TempDir(), ConfigLockfile)
+	lockfile := filepath.Join(GetNetclientPath(), ConfigLockfile)
 	file := GetNetclientPath() + "netclient.json"
 	if _, err := os.Stat(file); err != nil {
 		if os.IsNotExist(err) {
@@ -415,7 +417,7 @@ func WriteNetclientConfig() error {
 	return WriteJSONAtomic(
 		filepath.Join(GetNetclientPath(), "netclient.json"),
 		netclient,
-		filepath.Join(os.TempDir(), ConfigLockfile),
+		filepath.Join(GetNetclientPath(), ConfigLockfile),
 		0700,
 	)
 }
@@ -452,115 +454,32 @@ func GetNetclientInstallPath() string {
 	}
 }
 
-// Lock creates a lockfile with pid as contents
-// if lockfile exists but belongs to defunct process
-// the existing lockfile will be deleted and new one created
-// if unable to create within TIMEOUT returns error
+// Each call needs a separate file handle so callers in this process also contend.
+var heldLocks sync.Map
+
+// Lock waits up to Timeout for exclusive access to lockfile.
 func Lock(lockfile string) error {
-	debug := netclient.Debug
-	start := time.Now()
-	pid := os.Getpid()
-	if debug {
-		logger.Log(0, "lock try")
+	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+	defer cancel()
+	lock := flock.New(lockfile, flock.SetFlag(os.O_CREATE|os.O_RDWR))
+	ok, err := lock.TryLockContext(ctx, 100*time.Millisecond)
+	if errors.Is(err, context.DeadlineExceeded) || (err == nil && !ok) {
+		return errors.New("TIMEOUT")
 	}
-	for {
-		if _, err := os.Stat(lockfile); !errors.Is(err, os.ErrNotExist) {
-			if debug {
-				logger.Log(0, "file exists")
-			}
-			bytes, err := os.ReadFile(lockfile)
-			if err != nil || len(bytes) == 0 {
-				_ = os.Remove(lockfile)
-			} else {
-				var owner int
-				if err := json.Unmarshal(bytes, &owner); err != nil {
-					_ = os.Remove(lockfile)
-				} else {
-					if IsPidDead(owner) {
-						if err := os.Remove(lockfile); err != nil && debug {
-							logger.Log(0, "error removing lockfile", err.Error())
-						}
-					}
-				}
-			}
-		} else {
-			bytes, _ := json.Marshal(pid)
-			if err := os.WriteFile(lockfile, bytes, os.ModePerm); err != nil && debug {
-				logger.Log(0, "unable to write to lockfile: ", err.Error())
-			} else {
-				return nil
-			}
-		}
-		if debug {
-			logger.Log(0, "unable to get lock")
-		}
-		if time.Since(start) > Timeout {
-			return errors.New("TIMEOUT")
-		}
-		time.Sleep(time.Millisecond * 100)
+	if err != nil {
+		return err
 	}
+	heldLocks.Store(lockfile, lock)
+	return nil
 }
 
-// Unlock removes a lockfile if contents of lockfile match current pid
-// also removes lockfile if owner process is no longer running
-// will return TIMEOUT error if timeout exceeded
+// Unlock releases the handle. Removing the file would let callers lock a different inode.
 func Unlock(lockfile string) error {
-	var pid int
-	debug := netclient.Debug
-	start := time.Now()
-	if debug {
-		logger.Log(0, "unlock try")
+	lock, ok := heldLocks.LoadAndDelete(lockfile)
+	if !ok {
+		return nil
 	}
-	for {
-		bytes, err := os.ReadFile(lockfile)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
-			if debug {
-				logger.Log(0, "error reading file", err.Error())
-			}
-			return err
-		}
-		if debug {
-			logger.Log(0, "lockfile exists")
-		}
-		if err := json.Unmarshal(bytes, &pid); err == nil {
-			if pid == os.Getpid() {
-				if err := os.Remove(lockfile); err == nil {
-					if debug {
-						logger.Log(0, "removed lockfile")
-
-					}
-					return nil
-				} else {
-					if debug {
-						logger.Log(0, "error removing file", err.Error())
-					}
-				}
-			} else {
-				if debug {
-					logger.Log(0, "wrong pid")
-				}
-				if IsPidDead(pid) {
-					if err := os.Remove(lockfile); err != nil && debug {
-						logger.Log(0, "error removing lockfile", err.Error())
-					}
-				}
-			}
-		} else {
-			if debug {
-				logger.Log(0, "unmarshal err ", err.Error())
-			}
-		}
-		if debug {
-			logger.Log(0, "unable to unlock")
-		}
-		if time.Since(start) > Timeout {
-			return errors.New("TIMEOUT")
-		}
-		time.Sleep(time.Millisecond * 100)
-	}
+	return lock.(*flock.Flock).Close()
 }
 
 // IsPidDead checks if given pid is not running

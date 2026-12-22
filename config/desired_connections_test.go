@@ -9,6 +9,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDesiredConnectionsRequireLock(t *testing.T) {
+	dir := t.TempDir()
+	SetDesiredConnectionsDirForTest(dir)
+	t.Cleanup(func() { SetDesiredConnectionsDirForTest("") })
+	require.NoError(t, os.Mkdir(filepath.Join(dir, desiredConnectionsLockfile), 0700))
+	require.Error(t, RememberDesiredNetwork("alice", "tenant", "network"))
+	require.NoFileExists(t, desiredConnectionsPath())
+}
+
+func TestWriteJSONAtomicRequiresLock(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nodes.json")
+	require.Error(t, WriteJSONAtomic(path, NodeMap{}, filepath.Join(dir, "missing", NodeLockfile), 0600))
+	require.NoFileExists(t, path)
+}
+
 func TestDesiredNetworksRememberForgetAndIsolation(t *testing.T) {
 	desiredConnectionsDir = t.TempDir()
 	t.Cleanup(func() { desiredConnectionsDir = "" })
