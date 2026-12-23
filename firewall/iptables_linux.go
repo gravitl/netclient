@@ -12,10 +12,12 @@ import (
 
 	"github.com/coreos/go-iptables/iptables"
 	"github.com/gravitl/netclient/config"
+	"github.com/gravitl/netclient/local"
 	"github.com/gravitl/netclient/ncutils"
 	"github.com/gravitl/netclient/sshserver"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/models"
+	"github.com/gravitl/netmaker/schema"
 )
 
 // constants needed to manage and create iptable rules
@@ -393,19 +395,22 @@ func (i *iptablesManager) addJumpRules() {
 		if err != nil {
 			logger.Log(1, fmt.Sprintf("failed to add rule: %v, Err: %v ", rule.rule, err.Error()))
 		}
-		rule = ruleInfo{
-			rule: []string{"-i", ncutils.GetInterfaceName(), "-p", "tcp", "--dport", fmt.Sprint(sshserver.DefaultPort), "-m", "comment",
-				"--comment", netmakerSignature, "-j", "ACCEPT"},
-			table: defaultIpTable,
-			chain: aclInputRulesChain,
-		}
-		err = i.ipv4Client.Insert(rule.table, rule.chain, 1, rule.rule...)
-		if err != nil {
-			logger.Log(1, fmt.Sprintf("failed to add rule: %v, Err: %v ", rule.rule, err.Error()))
-		}
-		err = i.ipv6Client.Insert(rule.table, rule.chain, 1, rule.rule...)
-		if err != nil {
-			logger.Log(1, fmt.Sprintf("failed to add rule: %v, Err: %v ", rule.rule, err.Error()))
+		// Desktop never runs the embedded SSH server.
+		if !local.IsDesktopBuild() {
+			rule = ruleInfo{
+				rule: []string{"-i", ncutils.GetInterfaceName(), "-p", "tcp", "--dport", fmt.Sprint(sshserver.DefaultPort), "-m", "comment",
+					"--comment", netmakerSignature, "-j", "ACCEPT"},
+				table: defaultIpTable,
+				chain: aclInputRulesChain,
+			}
+			err = i.ipv4Client.Insert(rule.table, rule.chain, 1, rule.rule...)
+			if err != nil {
+				logger.Log(1, fmt.Sprintf("failed to add rule: %v, Err: %v ", rule.rule, err.Error()))
+			}
+			err = i.ipv6Client.Insert(rule.table, rule.chain, 1, rule.rule...)
+			if err != nil {
+				logger.Log(1, fmt.Sprintf("failed to add rule: %v, Err: %v ", rule.rule, err.Error()))
+			}
 		}
 	}
 
@@ -753,7 +758,7 @@ func (i *iptablesManager) InsertIngressRoutingRules(server string, ingressInfo m
 				if rule.DstIP.IP != nil {
 					ruleSpec = append(ruleSpec, "-d", rule.DstIP.String())
 				}
-				if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != models.ALL {
+				if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", rule.AllowedProtocol.String())
 				}
 				if strings.Contains(port, "-") {
@@ -770,7 +775,7 @@ func (i *iptablesManager) InsertIngressRoutingRules(server string, ingressInfo m
 			if rule.DstIP.IP != nil {
 				ruleSpec = append(ruleSpec, "-d", rule.DstIP.String())
 			}
-			if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != models.ALL {
+			if rule.AllowedProtocol.String() != "" && rule.AllowedProtocol != schema.ALL {
 				ruleSpec = append(ruleSpec, "-p", rule.AllowedProtocol.String())
 			}
 			ruleSpec = append(ruleSpec, "-j", "ACCEPT")
@@ -897,7 +902,7 @@ func (i *iptablesManager) AddAclRules(server string, aclRules map[string]models.
 					if len(dstAllowedIps) > 0 {
 						ruleSpec = append(ruleSpec, "-d", strings.Join(dstAllowedIps, ","))
 					}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if strings.Contains(port, "-") {
@@ -915,7 +920,7 @@ func (i *iptablesManager) AddAclRules(server string, aclRules map[string]models.
 				if len(dstAllowedIps) > 0 {
 					ruleSpec = append(ruleSpec, "-d", strings.Join(dstAllowedIps, ","))
 				}
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 				}
 				//ruleSpec = append(ruleSpec, "-m", "addrtype", "--dst-type", "LOCAL")
@@ -962,7 +967,7 @@ func (i *iptablesManager) AddAclRules(server string, aclRules map[string]models.
 					if len(dstAllowedIps) > 0 {
 						ruleSpec = append(ruleSpec, "-d", strings.Join(dstAllowedIps, ","))
 					}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if strings.Contains(port, "-") {
@@ -980,7 +985,7 @@ func (i *iptablesManager) AddAclRules(server string, aclRules map[string]models.
 				if len(dstAllowedIps) > 0 {
 					ruleSpec = append(ruleSpec, "-d", strings.Join(dstAllowedIps, ","))
 				}
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 				}
 				//ruleSpec = append(ruleSpec, "-m", "addrtype", "--dst-type", "LOCAL")
@@ -1223,7 +1228,7 @@ func (i *iptablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 						continue
 					}
 					ruleSpec := []string{"-s", strings.Join(allowedIps, ",")}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if strings.Contains(port, "-") {
@@ -1243,7 +1248,7 @@ func (i *iptablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 
 			} else {
 				ruleSpec := []string{"-s", strings.Join(allowedIps, ",")}
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 				}
 				if len(allowedDstIps) > 0 {
@@ -1294,7 +1299,7 @@ func (i *iptablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 						continue
 					}
 					ruleSpec := []string{"-s", strings.Join(allowedIps, ",")}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 					}
 					if strings.Contains(port, "-") {
@@ -1312,7 +1317,7 @@ func (i *iptablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 
 			} else {
 				ruleSpec := []string{"-s", strings.Join(allowedIps, ",")}
-				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != models.ALL {
+				if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
 					ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
 				}
 				if len(allowedDstIps) > 0 {
@@ -1729,14 +1734,18 @@ func (i *iptablesManager) FlushAll() {
 	defer i.mux.Unlock()
 	// remove jump rules
 	logger.Log(0, "flushing netmaker rules...")
+	slog.Debug("[pqc] firewall flush: removing jump rules")
 	i.removeJumpRules()
+	slog.Debug("[pqc] firewall flush: clearing input/forward rules")
 	i.clearNetmakerRules(defaultIpTable, iptableINChain)
 	i.clearNetmakerRules(defaultIpTable, iptableFWDChain)
+	slog.Debug("[pqc] firewall flush: cleaning ACL and netmaker chains")
 	i.cleanup(defaultIpTable, aclInputRulesChain)
 	i.cleanup(defaultIpTable, aclFwdRulesChain)
 	i.cleanup(defaultIpTable, aclOutputRulesChain)
 	i.cleanup(defaultIpTable, netmakerFilterChain)
 	i.cleanup(defaultNatTable, netmakerNatChain)
+	slog.Debug("[pqc] firewall flush: done")
 }
 
 func iptablesProtoToString(proto iptables.Protocol) string {

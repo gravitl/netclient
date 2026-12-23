@@ -36,6 +36,7 @@ import (
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/logic"
 	"github.com/gravitl/netmaker/models"
+	nmncutils "github.com/gravitl/netmaker/netclient/ncutils"
 	"github.com/gravitl/netmaker/schema"
 	"golang.org/x/exp/slog"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -146,17 +147,26 @@ func Daemon() {
 // desktop API keeps serving the GUI during first-time registration.
 func resetDaemonInProcess(cancel context.CancelFunc, wg *sync.WaitGroup) context.CancelFunc {
 	slog.Info("received reset")
+	slog.Debug("[pqc] reset: stopping dns/flow")
 	dns.GetDNSServerInstance().Stop()
 	_ = flow.GetManager().Stop()
+	slog.Debug("[pqc] reset: flushing firewall")
 	config.FwClose()
+	slog.Debug("[pqc] reset: firewall flushed")
 	checkAndRestoreDefaultGateway()
+	slog.Debug("[pqc] reset: stopping PQC manager")
+	preparePQCDaemonReset()
+	slog.Debug("[pqc] reset: PQC manager stopped")
 	rebuilt := wireguard.BeginIfaceRebuild()
+	slog.Debug("[pqc] reset: closing daemon routines")
 	closeRoutines([]context.CancelFunc{
 		cancel,
 	}, wg)
+	slog.Debug("[pqc] reset: daemon routines closed")
 	slog.Info("resetting daemon")
 	cancel = startGoRoutines(wg)
 	rebuilt()
+	slog.Debug("[pqc] reset: daemon routines restarted")
 	return cancel
 }
 
@@ -174,6 +184,7 @@ func checkAndRestoreDefaultGateway() {
 func closeRoutines(closers []context.CancelFunc, wg *sync.WaitGroup) {
 	// Stop TCP uplink before cancelling daemon ctx / closing the iface so
 	// userspace Device.Close is not blocked on Bind.Send or proxy sessions.
+	slog.Debug("[pqc] closeRoutines: stopping TCP uplink")
 	slog.Debug("closeRoutines: StopAllTCPUplink")
 	StopAllTCPUplink()
 
@@ -183,7 +194,9 @@ func closeRoutines(closers []context.CancelFunc, wg *sync.WaitGroup) {
 	if Mqclient != nil {
 		Mqclient.Disconnect(250)
 	}
+	slog.Debug("[pqc] closeRoutines: waiting for daemon goroutines")
 	wg.Wait()
+	slog.Debug("[pqc] closeRoutines: daemon goroutines stopped")
 	// Drop site-egress OS routes while the netmaker adapter still exists.
 	// Wiping EgressRouteCache alone (below) left Windows CIDRs installed after
 	// service stop / SIGHUP — same sticky-route issue as Desktop quit.
@@ -197,7 +210,7 @@ func closeRoutines(closers []context.CancelFunc, wg *sync.WaitGroup) {
 		cache.EgressRouteCache.Delete(key)
 		return true
 	})
-	signalThrottleCache = sync.Map{}
+	clearAutoRelaySignalThrottle()
 	slog.Info("closing netmaker interface")
 	listenPort := 0
 	userspace := wireguard.UserspaceWGActive()
@@ -209,8 +222,10 @@ func closeRoutines(closers []context.CancelFunc, wg *sync.WaitGroup) {
 		"userspaceWG", userspace,
 		"portFree", ncutils.IsPortFree(listenPort))
 	iface := wireguard.GetInterface()
+	slog.Debug("[pqc] closeRoutines: closing interface")
 	closeStart := time.Now()
 	iface.Close()
+	slog.Debug("[pqc] closeRoutines: interface closed")
 	slog.Debug("closeRoutines: after Close",
 		"elapsed", time.Since(closeStart),
 		"portFree", ncutils.IsPortFree(listenPort))
@@ -450,6 +465,9 @@ func startGoRoutines(wg *sync.WaitGroup) context.CancelFunc {
 	if err := nc.Configure(); err != nil {
 		slog.Error("error configuring netclient interface", "error", err)
 	}
+	if nc := config.Netclient(); nc != nil && nc.EnablePQC {
+		initPQCManager(ctx)
+	}
 	wireguard.SetPeers(true)
 	if config.AnyNodeConnected() {
 		if len(pullresp.EgressRoutes) > 0 {
@@ -497,6 +515,8 @@ func startGoRoutines(wg *sync.WaitGroup) context.CancelFunc {
 	wg.Add(1)
 	go Checkin(ctx, wg)
 	networking.InitialiseIfaceMetricsServer(ctx, wg)
+	slog.Debug("[pqc] daemon starting PQC init")
+	initPQCManager(ctx)
 	wg.Add(1)
 	go watchPeerConnections(ctx, wg)
 	if server.IsPro {
@@ -749,11 +769,15 @@ func deriveTrafficKey(server *config.Server) ([]byte, error) {
 
 // decryptServerMsg decrypts a message published by serverName, trying each
 // scheme the server may have used to encrypt it, newest first:
+//  0. AES-GCM with a hybrid X25519 + ML-KEM key. Once the server has confirmed
+//     the ML-KEM exchange this is the only scheme accepted.
 //  1. AES-GCM with a key derived via ECDH (current servers).
 //  2. AES-GCM with the host's raw public key as the key (servers on
-//     v0.30.0-v1.7.x -- kept only until such servers are upgraded; this
-//     legacy scheme provides no real confidentiality, since the "key" is
-//     public).
+//     v0.30.0-v1.7.x only). The "key" is public, so this scheme gives no
+//     authenticity: anyone who knows the host's public traffic key can forge
+//     a message the host would accept as coming from the server. It is
+//     therefore only tried when the stored server version is known to be
+//     below v1.8.0; v1.8.0+ servers always use scheme 1 for v1.8.0+ hosts.
 //  3. The original nacl-box/chunk scheme (servers older than v0.30.0).
 //
 // AES-GCM's authentication tag makes a wrong-key attempt fail cleanly rather
@@ -764,6 +788,19 @@ func decryptServerMsg(serverName string, payload []byte) ([]byte, error) {
 		return nil, fmt.Errorf("server config is nil for %s", serverName)
 	}
 
+	if server.HybridSecret != nil {
+		hybridKey, err := deriveHybridTrafficKey(server, nmncutils.HybridServerToHost)
+		if err == nil {
+			var data []byte
+			if data, err = decryptAESGCM(hybridKey[:], payload); err == nil {
+				return unzipPayload(data)
+			}
+		}
+		if usesHybridTrafficKey(server) {
+			return nil, fmt.Errorf("could not decrypt message with hybrid traffic key: %w", err)
+		}
+	}
+
 	key, keyErr := deriveTrafficKey(server)
 	if keyErr != nil {
 		slog.Warn("could not derive ECDH traffic key, falling back to legacy decrypt schemes", "server", serverName, "error", keyErr)
@@ -771,15 +808,33 @@ func decryptServerMsg(serverName string, payload []byte) ([]byte, error) {
 		return unzipPayload(data)
 	}
 
-	trafficKeyPublic := config.Netclient().TrafficKeyPublic
-	if len(trafficKeyPublic) < 32 {
-		slog.Warn("traffic public key is too short to use for legacy decrypt", "length", len(trafficKeyPublic))
-	} else if data, err := decryptAESGCM(trafficKeyPublic[0:32], payload); err == nil {
-		slog.Debug("decrypted server message with legacy public-key-as-AES-key scheme; server has not upgraded past the vulnerable v0.30.0-v1.7.x scheme", "server", serverName)
-		return unzipPayload(data)
+	if serverUsesLegacyPublicKeyScheme(server) {
+		trafficKeyPublic := config.Netclient().TrafficKeyPublic
+		if len(trafficKeyPublic) < 32 {
+			slog.Warn("traffic public key is too short to use for legacy decrypt", "length", len(trafficKeyPublic))
+		} else if data, err := decryptAESGCM(trafficKeyPublic[0:32], payload); err == nil {
+			slog.Debug("decrypted server message with legacy public-key-as-AES-key scheme; server has not upgraded past the vulnerable v0.30.0-v1.7.x scheme", "server", serverName)
+			return unzipPayload(data)
+		}
 	}
 
 	return decryptMsg(serverName, payload)
+}
+
+// serverUsesLegacyPublicKeyScheme reports whether server is known to be a
+// pre-v1.8.0 server, the only ones that encrypt with the host's public key.
+// An unknown or unparsable version fails closed. The stored version cannot be
+// lowered by a forged message, since accepting one would itself require this
+// scheme.
+func serverUsesLegacyPublicKeyScheme(server *config.Server) bool {
+	if server.Version == "" {
+		return false
+	}
+	legacy, err := versionLessThan(server.Version, "v1.8.0")
+	if err != nil {
+		return false
+	}
+	return legacy
 }
 
 func read(network, which string) string {

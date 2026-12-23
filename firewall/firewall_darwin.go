@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gravitl/netclient/config"
 	"github.com/gravitl/netclient/ncutils"
 	"github.com/gravitl/netmaker/logger"
 	"golang.org/x/exp/slog"
@@ -21,6 +22,8 @@ const (
 	darwinPFConfPath   = "/etc/pf.conf"
 	darwinPFBegin      = "# BEGIN gravitl netmaker"
 	darwinPFEnd        = "# END gravitl netmaker"
+	// darwinDefaultMetricsPort mirrors networking.InitialiseIfaceMetricsServer.
+	darwinDefaultMetricsPort = 51821
 )
 
 // darwinFirewall implements Desktop default-deny inbound on the mesh iface via
@@ -80,7 +83,7 @@ func (d *darwinFirewall) applyInboundDenyLocked() error {
 	if err := ensureDarwinPFAnchorHook(); err != nil {
 		return err
 	}
-	rules := darwinInboundDenyRules(iface)
+	rules := darwinInboundDenyRules(iface, darwinMetricsPort())
 	if err := os.WriteFile(darwinPFAnchorPath, []byte(rules), 0o644); err != nil {
 		return fmt.Errorf("write pf anchor: %w", err)
 	}
@@ -105,13 +108,26 @@ func (d *darwinFirewall) clearInboundDenyLocked() error {
 	return nil
 }
 
+// darwinMetricsPort returns the TCP port peers use for overlay metrics/PQC.
+func darwinMetricsPort() int {
+	if server := config.GetServer(config.CurrServer); server != nil && server.MetricsPort > 0 && server.MetricsPort <= 65535 {
+		return server.MetricsPort
+	}
+	return darwinDefaultMetricsPort
+}
+
 // darwinInboundDenyRules returns pf rules: block unsolicited inbound on the
-// mesh iface; allow outbound (stateful return traffic).
-func darwinInboundDenyRules(iface string) string {
+// mesh iface, allow the metrics port, and allow outbound (stateful return
+// traffic). macOS pf is last-match-wins, so the metrics pass follows the block.
+func darwinInboundDenyRules(iface string, metricsPort int) string {
 	iface = strings.TrimSpace(iface)
+	if metricsPort <= 0 || metricsPort > 65535 {
+		metricsPort = darwinDefaultMetricsPort
+	}
 	var b strings.Builder
 	b.WriteString("# gravitl netclient Desktop — default deny inbound on mesh iface\n")
 	b.WriteString(fmt.Sprintf("block drop in on %s all\n", iface))
+	b.WriteString(fmt.Sprintf("pass in on %s proto tcp from any to any port %d keep state\n", iface, metricsPort))
 	b.WriteString(fmt.Sprintf("pass out on %s all keep state\n", iface))
 	return b.String()
 }

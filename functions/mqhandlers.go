@@ -25,6 +25,7 @@ import (
 	"github.com/gravitl/netclient/metrics"
 	"github.com/gravitl/netclient/ncutils"
 	"github.com/gravitl/netclient/networking"
+	"github.com/gravitl/netclient/pqc"
 	"github.com/gravitl/netclient/sshserver"
 	"github.com/gravitl/netclient/wireguard"
 	"github.com/gravitl/netmaker/logger"
@@ -281,6 +282,11 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 	// leaving it unaddressed. Repair before peers and exit routes go on.
 	ifaceRepaired := wireguard.EnsureNodeAddrs()
 	wireguard.ClearEndpointCachesForRemovedPeers(peerUpdate.Peers)
+	proxyuplink.UpdatePeerIDs(peerUpdate.PeerIDs)
+	config.SetEnablePQC(peerUpdate.Host.EnablePQC)
+	if peerUpdate.Host.EnablePQC {
+		initPQCManager(context.Background())
+	}
 	_ = wireguard.SetPeers(peerUpdate.ReplacePeers)
 	// Start auto-relay handshake grace as soon as peers hit the device — not
 	// after later setAutoRelayNodes / IGW / DNS work, which can add seconds.
@@ -292,7 +298,6 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 	}
 	// Host carries TCP proxy listen settings; apply before uplink reconcile.
 	UpdateHostFromServer(&peerUpdate.Host)
-	proxyuplink.UpdatePeerIDs(peerUpdate.PeerIDs)
 	tcpModeFlipped := maybeRestartForTCPUplink()
 	if !tcpModeFlipped {
 		reconcileTCPUplink(server, peerUpdate.PeerIDs)
@@ -438,10 +443,24 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 	} else {
 		_ = sshserver.GetManager().Stop()
 	}
+	// Apply EnablePQC after UpdateHostFromServer so local config matches the
+	// peer update, then (re)start PQC and schedule negotiation.
+	slog.Debug("[pqc] host peer update",
+		"enable_pqc", peerUpdate.Host.EnablePQC,
+		"local", config.Netclient() != nil && config.Netclient().EnablePQC,
+		"peers", len(peerUpdate.Peers))
+	if peerUpdate.Host.EnablePQC {
+		initPQCManager(context.Background())
+		notifyPQCPeersUpdated()
+	} else if m := pqc.GetManager(); m != nil {
+		slog.Debug("[pqc] disabling after peer update")
+		m.DisableAndClear(pqc.ReasonDisablePQC)
+	}
 
 	if reloadStun {
 		_ = daemon.Restart()
 	}
+	applyAutoRelayThrottleClear(peerUpdate.ClearAutoRelayThrottle, peerUpdate.ClearAutoRelayThrottleHostID)
 	setAutoRelayNodes(peerUpdate.AutoRelayNodes, peerUpdate.GwNodes, peerUpdate.Nodes)
 	handleFwUpdate(serverName, &peerUpdate.FwUpdate)
 
@@ -597,6 +616,14 @@ func HostUpdate(client mqtt.Client, msg mqtt.Message) {
 				slog.Error("could not publish host update", err.Error())
 			}
 		}
+		slog.Debug("[pqc] host update", "enable_pqc", hostUpdate.Host.EnablePQC)
+		if hostUpdate.Host.EnablePQC {
+			initPQCManager(context.Background())
+			notifyPQCPeersUpdated()
+		} else if m := pqc.GetManager(); m != nil {
+			slog.Debug("[pqc] disabling after host update")
+			m.DisableAndClear(pqc.ReasonDisablePQC)
+		}
 		// Apply TcpProxyEnabled / TcpProxyListenPort without requiring a peer update.
 		// Listen-port-only changes reconcile the TCP server; mode flips recreate the WG iface in-process.
 		if !maybeRestartForTCPUplink() {
@@ -724,6 +751,7 @@ func resetInterfaceFunc() {
 	if err := wireguard.SetPeers(false); err != nil {
 		slog.Error("failed to set peers", err)
 	}
+	reapplyPQCAfterIfaceReset()
 	wireguard.SetRoutesFromCache()
 	// Closing the iface drops OS exit routes while CurrGw is still set.
 	// Put them back before DNS, so the apply sees full vs split correctly.
@@ -1009,15 +1037,23 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 	config.UpdateHostPeers(pullResponse.Peers)
 	ifaceRepaired := wireguard.EnsureNodeAddrs()
 	wireguard.ClearEndpointCachesForRemovedPeers(pullResponse.Peers)
+	proxyuplink.UpdatePeerIDs(pullResponse.PeerIDs)
+	config.SetEnablePQC(pullResponse.Host.EnablePQC)
+	if pullResponse.Host.EnablePQC {
+		initPQCManager(context.Background())
+	}
 	_ = wireguard.SetPeers(pullResponse.ReplacePeers)
+	if pullResponse.ClearAutoRelayThrottle {
+		clearAutoRelaySignalThrottle()
+	}
 	setAutoRelayNodes(pullResponse.AutoRelayNodes, pullResponse.GwNodes, pullResponse.Nodes)
+
 	if IsDesktopBuild() {
 		scheduleAutoRelayPeerScan()
 	}
 	if proxyuplink.ActiveServer() != nil {
 		proxyuplink.RefreshTCPPeerRoutes()
 	}
-	proxyuplink.UpdatePeerIDs(pullResponse.PeerIDs)
 	tcpModeFlipped := maybeRestartForTCPUplink()
 	if !tcpModeFlipped {
 		reconcileTCPUplink(server, pullResponse.PeerIDs)
@@ -1148,6 +1184,18 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 		}
 	} else {
 		_ = sshserver.GetManager().Stop()
+	}
+
+	slog.Debug("[pqc] host pull",
+		"enable_pqc", pullResponse.Host.EnablePQC,
+		"local", config.Netclient() != nil && config.Netclient().EnablePQC,
+		"peers", len(pullResponse.Peers))
+	if pullResponse.Host.EnablePQC {
+		initPQCManager(context.Background())
+		notifyPQCPeersUpdated()
+	} else if m := pqc.GetManager(); m != nil {
+		slog.Debug("[pqc] disabling after host pull")
+		m.DisableAndClear(pqc.ReasonDisablePQC)
 	}
 
 	if reloadStun {

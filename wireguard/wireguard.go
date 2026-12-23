@@ -11,6 +11,7 @@ import (
 	"github.com/gravitl/netclient/cache"
 	"github.com/gravitl/netclient/config"
 	"github.com/gravitl/netclient/ncutils"
+	"github.com/gravitl/netclient/pqc"
 	"github.com/gravitl/netmaker/logger"
 	"golang.org/x/exp/slog"
 	"golang.zx2c4.com/wireguard/wgctrl"
@@ -487,7 +488,7 @@ func SetPeers(replace bool) error {
 			Peers:        nil,
 		})
 	}
-	peers := config.Netclient().HostPeers
+	peers := config.HostPeersSnapshot()
 	server := config.GetServer(config.CurrServer)
 	if server == nil {
 		return errors.New("server config not found")
@@ -518,6 +519,20 @@ func SetPeers(replace bool) error {
 			_ = checkIfEgressHAPeer(&peer, data)
 		}
 		peers[i] = peer
+	}
+
+	// Preserve dynamically managed InstalledPSKs. Never inject PendingPSK.
+	local := ""
+	localPQC := false
+	if nc := config.Netclient(); nc != nil {
+		local = nc.PublicKey.String()
+		localPQC = nc.EnablePQC
+	}
+	if m := pqc.GetManager(); m != nil {
+		peers = m.MergePeersForConfigure(local, peers, replace)
+	}
+	if localPQC {
+		peers = holdPQCPeersWithoutPSK(local, peers, replace, livePeers)
 	}
 
 	GetInterface().Config.Peers = peers
@@ -562,6 +577,12 @@ func hasExplicitEndpoint(ep *net.UDPAddr) bool {
 // temporarily making public func to pass staticchecks
 // this function will be required in future when update node on server is refactored
 func UpdatePeer(p *wgtypes.PeerConfig) error {
+	wgMutex.Lock()
+	defer wgMutex.Unlock()
+	return updatePeerUnlocked(p)
+}
+
+func updatePeerUnlocked(p *wgtypes.PeerConfig) error {
 	config := wgtypes.Config{
 		Peers:        []wgtypes.PeerConfig{*p},
 		ReplacePeers: false,
