@@ -143,16 +143,17 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 			if shouldSkipPublicIPDetection() {
 				continue
 			}
-			ip4, _, _ := holePunchWgPort(4, 0)
-			ip6, _, _ := holePunchWgPort(6, 0)
+			ip4, _, _ := probePublicIP(4, 0)
+			ip6, _, _ := probePublicIP(6, 0)
 			// A single failed probe must not look like a lost endpoint (it would
 			// clear it and HardRestart). Retry before accepting nil.
-			ip4 = reprobeIfLost(ctx, 4, ip4, config.HostPublicIP != nil)
-			ip6 = reprobeIfLost(ctx, 6, ip6, config.HostPublicIP6 != nil)
+			retry := func(proto int) net.IP { return reprobeIfLost(ctx, proto, nil, true) }
+			ip4, found4 := settlePublicIP(4, config.HostPublicIP, ip4, hasUplinkAddr, retry)
+			ip6, found6 := settlePublicIP(6, config.HostPublicIP6, ip6, hasUplinkAddr, retry)
 			if ctx.Err() != nil {
 				return
 			}
-			if ip4 == nil && ip6 == nil {
+			if !found4 && !found6 {
 				continue
 			}
 			// Re-check: exit can be selected / routes installed while STUN is in
@@ -212,7 +213,7 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 			// Always publish endpoint updates. HardRestart only for underlay
 			// network changes: IPv4 change, or IPv6 /64 prefix change. Same-/64
 			// IPv6 flips are privacy/temporary address rotation — publish only.
-			updErr := UpdateHostSettings(true)
+			updErr := publishHostSettings(true)
 			if updErr != nil {
 				slog.Warn("failed to update host settings", updErr.Error())
 				// Tenant/auth dead: ForceLogout (Desktop) and do not HardRestart —
@@ -250,7 +251,7 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 						logger.Log(0, "IPv4 endpoint cleared")
 					}
 				}
-				daemon.HardRestart()
+				hardRestart()
 			}
 
 		}
@@ -261,6 +262,14 @@ func Checkin(ctx context.Context, wg *sync.WaitGroup) {
 const (
 	ipReprobeAttempts = 3
 	ipReprobeDelay    = 2 * time.Second
+)
+
+// Replaced in tests of the public IP check in Checkin.
+var (
+	probePublicIP       = holePunchWgPort
+	hasUplinkAddr       = ncutils.HasUplinkAddr
+	publishHostSettings = UpdateHostSettings
+	hardRestart         = daemon.HardRestart
 )
 
 func cloneIP(ip net.IP) net.IP {
@@ -370,7 +379,7 @@ func reprobeIfLost(ctx context.Context, proto int, ip net.IP, hadPrev bool) net.
 		if shouldSkipPublicIPDetection() {
 			return nil
 		}
-		if retry, _, _ := holePunchWgPort(proto, 0); retry != nil {
+		if retry, _, _ := probePublicIP(proto, 0); retry != nil {
 			logger.Log(0, fmt.Sprintf("ipv%d probe recovered on retry %d", proto, i))
 			return retry
 		}
@@ -802,4 +811,18 @@ func ipv6SameNetworkPrefix(a, b net.IP) bool {
 	}
 	mask := net.CIDRMask(64, 128)
 	return a.Mask(mask).Equal(b.Mask(mask))
+}
+
+// settlePublicIP returns the public address of a family (4 or 6) after a probe
+// and whether a probe found it. If the probe is empty, the known address is kept
+// while the host has an uplink address of that family, else the probe is retried.
+func settlePublicIP(proto int, known, probed net.IP, hasUplinkAddr func(proto int) bool, retry func(proto int) net.IP) (ip net.IP, found bool) {
+	if probed == nil && known != nil {
+		if hasUplinkAddr(proto) {
+			slog.Debug("public IP probe failed, keeping known address", "proto", proto, "known", known)
+			return known, false
+		}
+		probed = retry(proto)
+	}
+	return probed, probed != nil
 }

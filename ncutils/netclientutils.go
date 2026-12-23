@@ -148,6 +148,43 @@ func GetInterfaces() ([]schema.Iface, error) {
 	return data, nil
 }
 
+// virtualBridge matches the bridges docker and libvirt create for their networks.
+var virtualBridge = regexp.MustCompile("^(br-[0-9a-f]{12}|virbr[0-9]+)$")
+
+// HasUplinkAddr reports whether an interface still has an address of the family
+// (4 or 6) that can be behind a public endpoint. It reports true if interfaces
+// or addresses cannot be read, as that does not show the address is gone.
+func HasUplinkAddr(proto int) bool {
+	ifaces, err := net.Interfaces()
+	return err != nil || hasUplinkAddr(proto, ifaces, (*net.Interface).Addrs)
+}
+
+// hasUplinkAddr accepts private IPv4, which can be behind NAT, but not unique
+// local IPv6. Unlike GetInterfaces it keeps bridges and point-to-point links,
+// which can carry the uplink address of a hypervisor or a PPPoE router.
+func hasUplinkAddr(proto int, ifaces []net.Interface, addrsOf func(*net.Interface) ([]net.Addr, error)) bool {
+	const running = net.FlagUp | net.FlagRunning
+	for _, iface := range ifaces {
+		if iface.Flags&(running|net.FlagLoopback) != running ||
+			iface.Name == GetInterfaceName() || strings.Contains(iface.Name, "netmaker") ||
+			strings.Contains(iface.Name, "docker") || virtualBridge.MatchString(iface.Name) ||
+			isExcludedInterface(iface.Name) {
+			continue
+		}
+		addrs, err := addrsOf(&iface)
+		if err != nil {
+			return true
+		}
+		for _, addr := range addrs {
+			ip, _, err := net.ParseCIDR(addr.String())
+			if err == nil && ip.IsGlobalUnicast() && (ip.To4() != nil) == (proto == 4) && (proto == 4 || !ip.IsPrivate()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // GetFreePort - gets free port of machine.
 // When currListenPort is set, it is preferred: we retry briefly so a port that
 // our own WireGuard iface just released is not abandoned for curr+1 (e.g. 51821→51822).
