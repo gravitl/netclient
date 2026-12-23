@@ -8,6 +8,7 @@ import (
 
 	"github.com/gravitl/netclient/config"
 	"github.com/gravitl/netclient/dns"
+	"github.com/gravitl/netclient/internal/appproxy"
 	"github.com/gravitl/netclient/internal/proxyuplink"
 	"github.com/gravitl/netclient/ncutils"
 	"github.com/gravitl/netclient/wireguard"
@@ -39,7 +40,7 @@ func initTCPUplinkContext(ctx context.Context) {
 func prepareTCPUplinkWireGuard(alreadyRunning bool) (needsRestart bool) {
 	tcpUplinkMu.Lock()
 	defer tcpUplinkMu.Unlock()
-	need := proxyuplink.NeedsUserspaceWG()
+	need := proxyuplink.NeedsUserspaceWG() || appproxy.NeedsUserspaceWG()
 	wireguard.SetNeedTCPUplinkBind(need)
 	slog.Debug("prepareTCPUplinkWireGuard",
 		"need_userspace", need,
@@ -440,6 +441,12 @@ func flipTCPUplinkWireGuardMode() {
 		slog.Error("tcp uplink mode flip: set peers", "error", err)
 	}
 	wireguard.SetRoutesFromCache()
+	if err := appproxy.Reconcile(context.Background()); err != nil {
+		slog.Warn("app proxy reconcile after WireGuard mode flip", "error", err)
+	}
+	if appproxy.Consuming() {
+		wireguard.SetAppProxyRoutes()
+	}
 	// StopAllTCPUplink cleared TCP host pins; register them again BEFORE
 	// reinstalling 0.0.0.0/0 so the subsequent TLS dial is not blackholed.
 	registerTCPUplinkHostIPsFromConfig()

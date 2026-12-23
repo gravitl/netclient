@@ -21,8 +21,15 @@ func syncEgressDomains(domains []models.EgressDomain) {
 		dns.ClearEgressDomainPatterns()
 		return
 	}
-	wireguard.SetEgressDomains(domains)
-	dns.SyncEgressDomainPatterns(domains)
+	ipRouting := make([]models.EgressDomain, 0, len(domains))
+	for _, d := range domains {
+		if d.RoutingMode == "app_proxy" {
+			continue
+		}
+		ipRouting = append(ipRouting, d)
+	}
+	wireguard.SetEgressDomains(ipRouting)
+	dns.SyncEgressDomainPatterns(ipRouting)
 	go CheckEgressDomainUpdates()
 }
 

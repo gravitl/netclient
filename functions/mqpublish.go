@@ -15,6 +15,7 @@ import (
 	"github.com/gravitl/netclient/auth"
 	"github.com/gravitl/netclient/config"
 	"github.com/gravitl/netclient/daemon"
+	"github.com/gravitl/netclient/internal/appproxy"
 	"github.com/gravitl/netclient/metrics"
 	"github.com/gravitl/netclient/ncutils"
 	"github.com/gravitl/netclient/networking"
@@ -519,6 +520,7 @@ func publishPeerSignal(signal models.Signal) error {
 // PublishHostUpdate - publishes host updates to server
 func PublishHostUpdate(server string, hostAction models.HostMqAction) error {
 	hostCfg := config.Netclient()
+	appproxy.Advertise(&hostCfg.Host)
 	hostUpdate := models.HostUpdate{
 		Action: hostAction,
 		Host:   hostCfg.Host,

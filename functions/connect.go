@@ -9,6 +9,7 @@ import (
 	"github.com/gravitl/netclient/config"
 	"github.com/gravitl/netclient/daemon"
 	"github.com/gravitl/netclient/dns"
+	"github.com/gravitl/netclient/internal/appproxy"
 	"github.com/gravitl/netclient/wireguard"
 	"github.com/gravitl/netmaker/logger"
 )
@@ -132,6 +133,7 @@ func disconnectNetwork(network string, restart, forgetDesired bool) error {
 	}
 	node.Connected = false
 	config.UpdateNodeMap(node.Network, node)
+	appproxy.ClearNetwork(network)
 	if err := config.WriteNodeConfig(); err != nil {
 		return fmt.Errorf("error writing node config %w", err)
 	}

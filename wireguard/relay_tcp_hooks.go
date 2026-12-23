@@ -18,6 +18,14 @@ func relayTCPUserspaceNeeded() bool {
 	return needTCPUplinkBind.Load()
 }
 
+// SetNeedAppProxyUserspace is reserved for reconcile; userspace is selected
+// together with TCP uplink through SetNeedTCPUplinkBind.
+func SetNeedAppProxyUserspace(v bool) {
+	if v {
+		needTCPUplinkBind.Store(true)
+	}
+}
+
 type inboundPkt struct {
 	data  []byte
 	epStr string

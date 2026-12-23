@@ -63,6 +63,9 @@ func handleDNSRequest(w dns.ResponseWriter, r *dns.Msg) {
 		_ = w.WriteMsg(reply)
 		return
 	}
+	if answerAppProxy(w, r, reply) {
+		return
+	}
 	if igwDNS := internetGwDNSServer(); igwDNS != "" {
 		qName := r.Question[0].Name
 		logger.Log(4, fmt.Sprintf(

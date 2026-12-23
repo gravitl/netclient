@@ -21,6 +21,7 @@ import (
 	"github.com/gravitl/netclient/dns"
 	"github.com/gravitl/netclient/firewall"
 	"github.com/gravitl/netclient/flow"
+	"github.com/gravitl/netclient/internal/appproxy"
 	"github.com/gravitl/netclient/internal/proxyuplink"
 	"github.com/gravitl/netclient/metrics"
 	"github.com/gravitl/netclient/ncutils"
@@ -298,6 +299,9 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 	}
 	// Host carries TCP proxy listen settings; apply before uplink reconcile.
 	UpdateHostFromServer(&peerUpdate.Host)
+	appproxy.SetAssignments(peerUpdate.AppProxyAssignments)
+	appproxy.UpdatePeerIDs(peerUpdate.PeerIDs, peerUpdate.Host.TenantID)
+	appproxy.RefreshNeedClient()
 	tcpModeFlipped := maybeRestartForTCPUplink()
 	if !tcpModeFlipped {
 		reconcileTCPUplink(server, peerUpdate.PeerIDs)
@@ -399,6 +403,7 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 		go handleEndpointDetection(peerUpdate.Peers, peerUpdate.HostNetworkInfo)
 	}
 	syncEgressDomains(peerUpdate.EgressWithDomains)
+	reconcileAppProxy(peerUpdate.AppProxyAssignments, peerUpdate.PeerIDs)
 	peerUpdate.DnsNameservers = FilterDnsNameservers(peerUpdate.DnsNameservers)
 	dnsChange, dnsChanged := dns.DiffServer(server, peerUpdate.ManageDNS, peerUpdate.DefaultDomain, peerUpdate.NameServers, peerUpdate.DnsNameservers)
 	if dnsChanged {
@@ -1054,6 +1059,9 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 	if proxyuplink.ActiveServer() != nil {
 		proxyuplink.RefreshTCPPeerRoutes()
 	}
+	appproxy.SetAssignments(pullResponse.AppProxyAssignments)
+	appproxy.UpdatePeerIDs(pullResponse.PeerIDs, pullResponse.Host.TenantID)
+	appproxy.RefreshNeedClient()
 	tcpModeFlipped := maybeRestartForTCPUplink()
 	if !tcpModeFlipped {
 		reconcileTCPUplink(server, pullResponse.PeerIDs)
@@ -1141,6 +1149,7 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 		go handleEndpointDetection(pullResponse.Peers, pullResponse.HostNetworkInfo)
 	}
 	syncEgressDomains(pullResponse.EgressWithDomains)
+	reconcileAppProxy(pullResponse.AppProxyAssignments, pullResponse.PeerIDs)
 	pullResponse.DnsNameservers = FilterDnsNameservers(pullResponse.DnsNameservers)
 	dnsChange, dnsChanged := dns.DiffServer(server, pullResponse.ServerConfig.ManageDNS, pullResponse.ServerConfig.DefaultDomain, pullResponse.NameServers, pullResponse.DnsNameservers)
 	if dnsChanged {
@@ -1238,6 +1247,9 @@ func CheckEgressDomainUpdates() {
 
 func processEgressDomain(domainI models.EgressDomain, forceUpdate bool) {
 	slog.Info("processing egress domain", "domain", domainI.Domain)
+	if domainI.RoutingMode == "app_proxy" {
+		return
+	}
 
 	if !isLocalEgressGateway(domainI) {
 		slog.Debug("skipping egress domain update on non-gateway host", "domain", domainI.Domain)

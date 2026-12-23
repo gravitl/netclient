@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gravitl/netclient/config"
+	"github.com/gravitl/netclient/internal/appproxy"
 	"golang.org/x/exp/slog"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -55,6 +56,7 @@ func (nc *NCIface) createUserSpaceWG() error {
 	if err != nil {
 		return err
 	}
+	tunIface = appproxy.WrapTUN(tunIface)
 	nc.Iface = tunIface
 	var bind conn.Bind
 	if relayTCPUserspaceNeeded() {

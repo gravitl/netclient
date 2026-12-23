@@ -26,6 +26,7 @@ import (
 	"github.com/gravitl/netclient/dns"
 	"github.com/gravitl/netclient/firewall"
 	"github.com/gravitl/netclient/flow"
+	"github.com/gravitl/netclient/internal/appproxy"
 	"github.com/gravitl/netclient/internal/proxyuplink"
 	"github.com/gravitl/netclient/local"
 	"github.com/gravitl/netclient/ncutils"
@@ -186,6 +187,7 @@ func closeRoutines(closers []context.CancelFunc, wg *sync.WaitGroup) {
 	slog.Debug("[pqc] closeRoutines: stopping TCP uplink")
 	slog.Debug("closeRoutines: StopAllTCPUplink")
 	StopAllTCPUplink()
+	stopAppProxy()
 
 	for i := range closers {
 		closers[i]()
@@ -443,6 +445,9 @@ func startGoRoutines(wg *sync.WaitGroup) context.CancelFunc {
 	initTCPUplinkContext(ctx)
 	if pullErr == nil {
 		proxyuplink.UpdatePeerIDs(pullresp.PeerIDs)
+		appproxy.SetAssignments(pullresp.AppProxyAssignments)
+		appproxy.UpdatePeerIDs(pullresp.PeerIDs, pullresp.Host.TenantID)
+		appproxy.RefreshNeedClient()
 	}
 	_ = prepareTCPUplinkWireGuard(false)
 
@@ -502,8 +507,10 @@ func startGoRoutines(wg *sync.WaitGroup) context.CancelFunc {
 	slog.Debug("daemon calling reconcileTCPUplink", "pullErr", pullErr)
 	if pullErr == nil {
 		reconcileTCPUplink(server, pullresp.PeerIDs)
+		reconcileAppProxy(pullresp.AppProxyAssignments, pullresp.PeerIDs)
 	} else {
 		reconcileTCPUplink(server, nil)
+		reconcileAppProxy(nil, nil)
 	}
 	if proxyuplink.ActiveServer() != nil {
 		proxyuplink.RefreshTCPPeerRoutes()
@@ -529,6 +536,7 @@ func startGoRoutines(wg *sync.WaitGroup) context.CancelFunc {
 	if len(pullresp.EgressWithDomains) > 0 {
 		syncEgressDomains(pullresp.EgressWithDomains)
 	}
+	reconcileAppProxy(pullresp.AppProxyAssignments, pullresp.PeerIDs)
 
 	if server.ManageDNS {
 		if dns.GetDNSServerInstance().ListenerAddr() == "" {

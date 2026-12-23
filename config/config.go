@@ -222,6 +222,9 @@ func UpdateHost(host *schema.Host) (resetInterface, restart, sendHostUpdate bool
 	if host.TcpProxyCertFingerprint == "" {
 		host.TcpProxyCertFingerprint = hostCfg.TcpProxyCertFingerprint
 	}
+	// App Proxy capabilities are advertised by this client, not assigned by the server.
+	host.AppProxyConsumer = hostCfg.AppProxyConsumer
+	host.AppProxyGateway = hostCfg.AppProxyGateway
 	prevOwner := strings.TrimSpace(hostCfg.OwnerUsername)
 	nextOwner := strings.TrimSpace(host.OwnerUsername)
 	prevTenant := strings.TrimSpace(hostCfg.TenantID)

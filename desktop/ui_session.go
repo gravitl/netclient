@@ -12,6 +12,7 @@ import (
 	"github.com/gravitl/netclient/config"
 	"github.com/gravitl/netclient/dns"
 	"github.com/gravitl/netclient/functions"
+	"github.com/gravitl/netclient/internal/appproxy"
 	"github.com/gravitl/netclient/ncutils"
 	"github.com/gravitl/netclient/uiapi"
 	"github.com/gravitl/netclient/wireguard"
@@ -496,6 +497,8 @@ func ReleaseSession(clearServer bool, unregisterHost bool) error {
 // Windows forwarding into the tunnel after disconnect.
 func clearEgressOnSessionRelease() {
 	wireguard.ClearEgressOnSessionRelease()
+	wireguard.RemoveAppProxyRoutes()
+	appproxy.StopAll()
 }
 
 // clearDNSOnLogout removes Netmaker OS DNS (NRPT on Windows) and listeners.
