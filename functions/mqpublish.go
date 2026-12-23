@@ -1,6 +1,7 @@
 package functions
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"github.com/gravitl/netclient/wireguard"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/models"
+	nmncutils "github.com/gravitl/netmaker/netclient/ncutils"
 	"github.com/gravitl/netmaker/schema"
 	"github.com/gravitl/netmaker/scope"
 	"github.com/gravitl/netmaker/utils"
@@ -409,6 +411,7 @@ func hostUpdateWithServerTimeout(server *config.Server, hu models.HostUpdate, ti
 		return err
 	}
 	hu.Host = host.Host
+	hu.MLKEMCiphertext = hybridCiphertextFor(server, hu.Action)
 
 	url := fmt.Sprintf("https://%s/api/v1/fallback/host/%s", server.API, host.ID.String())
 	headers := make(http.Header)
@@ -417,10 +420,11 @@ func hostUpdateWithServerTimeout(server *config.Server, hu models.HostUpdate, ti
 	headers.Set(scope.HeaderTenantID, host.TenantID)
 	payload := buildHostUpdatePayload(hu)
 	putStart := time.Now()
+	var response *bytes.Buffer
 	if timed {
-		_, err = ncutils.SendRequestOnce(http.MethodPut, url, headers, payload, timeout)
+		response, err = ncutils.SendRequestOnce(http.MethodPut, url, headers, payload, timeout)
 	} else {
-		_, err = ncutils.SendRequest(http.MethodPut, url, headers, payload)
+		response, err = ncutils.SendRequest(http.MethodPut, url, headers, payload)
 	}
 	if timed {
 		logger.Log(0, fmt.Sprintf("host update put took %s (budget=%s err=%v)",
@@ -431,8 +435,16 @@ func hostUpdateWithServerTimeout(server *config.Server, hu models.HostUpdate, ti
 			logMDMDenialOnce()
 			return denyErr
 		}
+		return err
 	}
-	return err
+	if len(hu.MLKEMCiphertext) > 0 {
+		if !serverStoredCiphertext(response, hu.MLKEMCiphertext) {
+			slog.Debug("server did not confirm it stored the hybrid traffic key", "server", server.Name)
+		} else if err := config.ConfirmHybridSecret(server.Name, hu.MLKEMCiphertext); err != nil {
+			slog.Warn("failed to save hybrid traffic key state", "server", server.Name, "error", err)
+		}
+	}
+	return nil
 }
 
 // mdmDenialOnce throttles MDM denial messaging so each check-in cycle does
@@ -606,7 +618,16 @@ func publish(serverName, dest string, msg []byte, qos byte) error {
 	if err != nil {
 		return err
 	}
-	encrypted, err := Chunk(msg, serverPubKey, privateKey)
+	var encrypted []byte
+	if usesHybridTrafficKey(server) {
+		key, keyErr := deriveHybridTrafficKey(server, nmncutils.HybridHostToServer)
+		if keyErr != nil {
+			return keyErr
+		}
+		encrypted, err = nmncutils.BoxSealWithKey(msg, key)
+	} else {
+		encrypted, err = Chunk(msg, serverPubKey, privateKey)
+	}
 	if err != nil {
 		return err
 	}
