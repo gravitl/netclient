@@ -71,6 +71,10 @@ func (i InitType) String() string {
 }
 
 var (
+	probeHostPort     = getWireGuardListenPort
+	hostPortFree      = ncutils.IsPortFree
+	persistHost       = WriteNetclientConfig
+	hostUpdateMutex   sync.Mutex // serialize server updates without holding the config lock during port probes
 	netclientCfgMutex sync.RWMutex
 	netclient         Config // netclient contains the netclient config
 	// Version - default version string
@@ -126,35 +130,37 @@ func init() {
 func UpdateNetclient(c Config) {
 	netclientCfgMutex.Lock()
 	defer netclientCfgMutex.Unlock()
-	if c.Verbosity != logger.Verbosity {
-		slog.Info("Logging verbosity updated to", "verbosity", strconv.Itoa(logger.Verbosity))
-	}
-	logger.Verbosity = c.Verbosity
-	ncutils.SetVerbosity(c.Verbosity)
+	setVerbosity(&c)
 	netclient = c
 }
 
+func setVerbosity(c *Config) {
+	if c.Verbosity != logger.Verbosity {
+		slog.Info("Logging verbosity updated to", "verbosity", strconv.Itoa(logger.Verbosity))
+		logger.Verbosity = c.Verbosity
+	}
+	ncutils.SetVerbosity(c.Verbosity)
+}
+
 func UpdateHost(host *schema.Host) (resetInterface, restart, sendHostUpdate bool) {
-	hostCfg := Netclient()
-	if hostCfg == nil || host == nil {
+	if host == nil {
 		return
 	}
+	hostUpdateMutex.Lock()
+	hostCfg := HostSnapshot()
 	if host.ListenPort != 0 && hostCfg.ListenPort != host.ListenPort {
 		// First, check the actual port on the WireGuard interface
-		actualPort, err := getWireGuardListenPort(ncutils.GetInterfaceName())
+		actualPort, err := probeHostPort(ncutils.GetInterfaceName())
 		if err == nil {
 			// Successfully got the actual port from the interface
 			switch {
 			case actualPort == host.ListenPort:
 				// Interface is already using the server's port, just update local config
-				// Update both host and hostCfg to prevent loop on next update
-				host.ListenPort = actualPort
-				hostCfg.ListenPort = actualPort
 				// No restart needed since interface is already using the correct port
 			case actualPort == hostCfg.ListenPort:
 				// Interface is using the current config port, but server wants a different port
 				// Check if the new port is free before restarting
-				isPortFree := ncutils.IsPortFree(host.ListenPort)
+				isPortFree := hostPortFree(host.ListenPort)
 				if isPortFree {
 					// Port is free, we need to restart to use the new port
 					restart = true
@@ -173,7 +179,7 @@ func UpdateHost(host *schema.Host) (resetInterface, restart, sendHostUpdate bool
 			}
 		} else {
 			// Failed to get port from interface, check if port is free
-			isPortFree := ncutils.IsPortFree(host.ListenPort)
+			isPortFree := hostPortFree(host.ListenPort)
 			if isPortFree {
 				// Port is free, we need to restart to use the new port
 				restart = true
@@ -185,6 +191,15 @@ func UpdateHost(host *schema.Host) (resetInterface, restart, sendHostUpdate bool
 			}
 		}
 	}
+	resetInterface = mergeHost(host)
+	hostUpdateMutex.Unlock()
+	persistHost()
+	return
+}
+
+func mergeHost(host *schema.Host) (resetInterface bool) {
+	netclientCfgMutex.Lock()
+	hostCfg := &netclient
 	if host.MTU != 0 && hostCfg.MTU != host.MTU {
 		resetInterface = true
 	}
@@ -226,16 +241,37 @@ func UpdateHost(host *schema.Host) (resetInterface, restart, sendHostUpdate bool
 	nextOwner := strings.TrimSpace(host.OwnerUsername)
 	prevTenant := strings.TrimSpace(hostCfg.TenantID)
 	nextTenant := strings.TrimSpace(host.TenantID)
+	hostCfg.Host = *host
+	setVerbosity(hostCfg)
+	netclientCfgMutex.Unlock()
 	if prevOwner != nextOwner || prevTenant != nextTenant {
 		slog.Debug("UpdateHost identity change",
 			"owner_from", prevOwner, "owner_to", nextOwner,
 			"tenant_from", prevTenant, "tenant_to", nextTenant,
 			"owner_wiped", prevOwner != "" && nextOwner == "")
 	}
-	hostCfg.Host = *host
-	UpdateNetclient(*hostCfg)
-	WriteNetclientConfig()
-	return
+	return resetInterface
+}
+
+// ApplyHostSettings writes only fields changed by check-in. Interfaces are compared by count.
+func ApplyHostSettings(before, after schema.Host) {
+	netclientCfgMutex.Lock()
+	defer netclientCfgMutex.Unlock()
+	applyChange(&netclient.EndpointIP, after.EndpointIP, !netclient.IsStatic && !before.EndpointIP.Equal(after.EndpointIP))
+	applyChange(&netclient.EndpointIPv6, after.EndpointIPv6, !netclient.IsStatic && !before.EndpointIPv6.Equal(after.EndpointIPv6))
+	applyChange(&netclient.Interfaces, after.Interfaces, len(before.Interfaces) != len(after.Interfaces))
+	applyChange(&netclient.WgPublicListenPort, after.WgPublicListenPort, before.WgPublicListenPort != after.WgPublicListenPort)
+	applyChange(&netclient.DefaultInterface, after.DefaultInterface, before.DefaultInterface != after.DefaultInterface)
+	applyChange(&netclient.FirewallInUse, after.FirewallInUse, before.FirewallInUse != after.FirewallInUse)
+	applyChange(&netclient.NatType, after.NatType, before.NatType != after.NatType)
+	applyChange(&netclient.Location, after.Location, before.Location != after.Location)
+	applyChange(&netclient.CountryCode, after.CountryCode, before.CountryCode != after.CountryCode)
+}
+
+func applyChange[T any](field *T, value T, changed bool) {
+	if changed {
+		*field = value
+	}
 }
 
 // Netclient returns a pointer to the im memory version of the host configuration
@@ -243,6 +279,13 @@ func Netclient() *Config {
 	netclientCfgMutex.RLock()
 	defer netclientCfgMutex.RUnlock()
 	return &netclient
+}
+
+// HostSnapshot returns a shallow copy of the current host.
+func HostSnapshot() schema.Host {
+	netclientCfgMutex.RLock()
+	defer netclientCfgMutex.RUnlock()
+	return netclient.Host
 }
 
 // IsUserOwnedDevice reports whether this host was registered by an end user
@@ -626,6 +669,10 @@ func Convert(h *Config, n *Node) (models.Host, models.Node) {
 // Respects user's explicit choice if that firewall is still available;
 // only auto-detects when no valid firewall has been configured.
 func SetFirewall() {
+	// Select on a private copy so system probes never hold the config lock.
+	netclient := HostSnapshot()
+	before := netclient
+	defer func() { ApplyHostSettings(before, netclient) }()
 	if ncutils.IsWindows() {
 		netclient.FirewallInUse = schema.FIREWALL_NETNAT
 		return
@@ -658,6 +705,7 @@ func SetFirewall() {
 // FirewallHasChanged - checks if the configured firewall still matches
 // what is available on the system.
 func FirewallHasChanged() bool {
+	netclient := HostSnapshot()
 	if ncutils.IsWindows() {
 		return netclient.FirewallInUse != schema.FIREWALL_NETNAT
 	}
