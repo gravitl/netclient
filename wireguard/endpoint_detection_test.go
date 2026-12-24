@@ -7,6 +7,7 @@ import (
 	"github.com/gravitl/netclient/cache"
 	"github.com/gravitl/netclient/config"
 	"github.com/gravitl/netmaker/models"
+	"github.com/gravitl/netmaker/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -96,8 +97,13 @@ func TestDropMeshRoutedEndpointCache_clearsStickyLAN(t *testing.T) {
 	assert.True(t, lanStill)
 }
 
-func TestClearEndpointCachesForRemovedPeers(t *testing.T) {
+func resetEndpointDetection(t *testing.T) {
+	peers, info, gen := config.HostPeersSnapshot(), lastPeerHostInfo, hostPeersGen
+	allowed := lastAllowedIPs
+	lastPeerHostInfo = nil
 	t.Cleanup(func() {
+		config.UpdateHostPeers(peers)
+		lastPeerHostInfo, hostPeersGen, lastAllowedIPs = info, gen, allowed
 		clearEndpointCache()
 		cache.SkipEndpointCache.Range(func(k, _ any) bool {
 			cache.SkipEndpointCache.Delete(k)
@@ -105,7 +111,10 @@ func TestClearEndpointCachesForRemovedPeers(t *testing.T) {
 		})
 	})
 	clearEndpointCache()
+}
 
+func TestUpdateHostPeersRemoved(t *testing.T) {
+	resetEndpointDetection(t)
 	priv, err := wgtypes.GeneratePrivateKey()
 	require.NoError(t, err)
 	keepPriv, err := wgtypes.GeneratePrivateKey()
@@ -119,10 +128,10 @@ func TestClearEndpointCachesForRemovedPeers(t *testing.T) {
 	cache.SkipEndpointCache.Store(removedPK.String(), 2)
 	cache.SkipEndpointCache.Store(keepPK.String(), 1)
 
-	ClearEndpointCachesForRemovedPeers([]wgtypes.PeerConfig{
+	UpdateHostPeers([]wgtypes.PeerConfig{
 		{PublicKey: removedPK, Remove: true},
 		{PublicKey: keepPK, Remove: false},
-	})
+	}, nil)
 
 	_, removedEP := cache.EndpointCache.Load(removedPK.String())
 	_, keepEP := cache.EndpointCache.Load(keepPK.String())
@@ -132,4 +141,67 @@ func TestClearEndpointCachesForRemovedPeers(t *testing.T) {
 	assert.True(t, keepEP)
 	assert.False(t, removedSkip)
 	assert.True(t, keepSkip)
+}
+
+func TestPendingDetectionAfterPull(t *testing.T) {
+	resetEndpointDetection(t)
+	pull := models.HostPull{Peers: []wgtypes.PeerConfig{{PublicKey: wgtypes.Key{1}}}}
+	pull.ServerConfig.EndpointDetection = true
+	gen := UpdateHostPeers(pull.Peers, nil)
+	UpdatePulledPeers(pull)
+	assert.True(t, HostPeersCurrent(gen), "pull did not schedule a replacement pass")
+	pull.Peers[0].AllowedIPs = []net.IPNet{{IP: net.ParseIP("192.0.2.0"), Mask: net.CIDRMask(24, 32)}}
+	UpdatePulledPeers(pull)
+	assert.False(t, HostPeersCurrent(gen), "pending pass has stale exclusions")
+}
+
+func TestDropStaleEndpointCaches(t *testing.T) {
+	pk, otherPK := wgtypes.Key{1}, wgtypes.Key{2}
+	eth0 := schema.Iface{Name: "eth0", Address: net.IPNet{IP: net.ParseIP("192.0.2.10"), Mask: net.CIDRMask(24, 32)}}
+	eth1 := schema.Iface{Name: "eth1", Address: net.IPNet{IP: net.ParseIP("198.51.100.20"), Mask: net.CIDRMask(24, 32)}}
+	peers := []wgtypes.PeerConfig{{PublicKey: pk}, {PublicKey: otherPK}}
+	prev := models.HostNetworkInfo{ListenPort: 51821, Interfaces: []schema.Iface{eth0, eth1}}
+
+	cases := []struct {
+		name     string
+		peers    []wgtypes.PeerConfig
+		info     models.HostInfoMap
+		wantKept bool
+		startup  bool // no earlier update: entries are cached before the first one
+	}{
+		{"unchanged state keeps", peers, models.HostInfoMap{pk.String(): prev}, true, false},
+		{"interfaces reordered keep", peers, models.HostInfoMap{pk.String(): {ListenPort: 51821, Interfaces: []schema.Iface{eth1, eth0}}}, true, false},
+		{"listen port change drops", peers, models.HostInfoMap{pk.String(): {ListenPort: 14026, Interfaces: []schema.Iface{eth0, eth1}}}, false, false},
+		{"duplicate does not mask loss", peers, models.HostInfoMap{pk.String(): {ListenPort: 51821, Interfaces: []schema.Iface{eth0, eth0}}}, false, false},
+		{"interfaces change drops", peers, models.HostInfoMap{pk.String(): {ListenPort: 51821, Interfaces: []schema.Iface{eth0}}}, false, false},
+		{"absent from update drops", []wgtypes.PeerConfig{{PublicKey: otherPK}}, models.HostInfoMap{pk.String(): prev}, false, false},
+		{"removed peer drops", []wgtypes.PeerConfig{{PublicKey: pk, Remove: true}, {PublicKey: otherPK}}, models.HostInfoMap{pk.String(): prev}, false, false},
+		{"startup state keeps", peers, models.HostInfoMap{pk.String(): prev}, true, true},
+		{"startup absent drops", []wgtypes.PeerConfig{{PublicKey: otherPK}}, models.HostInfoMap{pk.String(): prev}, false, true},
+		{"startup removed drops", []wgtypes.PeerConfig{{PublicKey: pk, Remove: true}, {PublicKey: otherPK}}, models.HostInfoMap{pk.String(): prev}, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetEndpointDetection(t)
+			var firstGen uint64
+			if !tc.startup {
+				// The update the detection below runs under.
+				firstGen = UpdateHostPeers(peers, models.HostInfoMap{pk.String(): prev})
+			}
+			ep := &net.UDPAddr{IP: net.ParseIP("192.0.2.10"), Port: 51821}
+			cache.EndpointCache.Store(pk.String(), cache.EndpointCacheValue{Endpoint: ep})
+			cache.EndpointCache.Store(otherPK.String(), cache.EndpointCacheValue{Endpoint: ep})
+			cache.SkipEndpointCache.Store(pk.String(), 2)
+			gen := UpdateHostPeers(tc.peers, tc.info)
+			assert.Equal(t, tc.peers, config.HostPeersSnapshot(), "host peers set with the compared info")
+			assert.False(t, HostPeersCurrent(firstGen), "previous generation is no longer current")
+			assert.True(t, HostPeersCurrent(gen))
+			_, cachedEP := cache.EndpointCache.Load(pk.String())
+			_, cachedSkip := cache.SkipEndpointCache.Load(pk.String())
+			_, otherEP := cache.EndpointCache.Load(otherPK.String())
+			assert.Equal(t, tc.wantKept, cachedEP, "cached endpoint")
+			assert.Equal(t, tc.wantKept, cachedSkip, "skip counter")
+			assert.True(t, otherEP, "unchanged peer entry must stay")
+		})
+	}
 }

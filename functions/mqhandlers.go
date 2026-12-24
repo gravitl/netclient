@@ -260,7 +260,7 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 		cache.EndpointCache.Clear()
 		cache.SkipEndpointCache.Clear()
 	}
-	config.UpdateHostPeers(peerUpdate.Peers)
+	peersGen := wireguard.UpdateHostPeers(peerUpdate.Peers, peerUpdate.HostNetworkInfo)
 	if len(peerUpdate.Nodes) > 0 {
 		slog.Debug("peer update syncing nodes",
 			"server", serverName,
@@ -281,7 +281,6 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 	// Nodes can land here after the interface was already built without them,
 	// leaving it unaddressed. Repair before peers and exit routes go on.
 	ifaceRepaired := wireguard.EnsureNodeAddrs()
-	wireguard.ClearEndpointCachesForRemovedPeers(peerUpdate.Peers)
 	proxyuplink.UpdatePeerIDs(peerUpdate.PeerIDs)
 	config.SetEnablePQC(peerUpdate.Host.EnablePQC)
 	if peerUpdate.Host.EnablePQC {
@@ -396,7 +395,7 @@ func HostPeerUpdate(client mqtt.Client, msg mqtt.Message) {
 		}
 	}
 	if peerUpdate.ServerConfig.EndpointDetection {
-		go handleEndpointDetection(peerUpdate.Peers, peerUpdate.HostNetworkInfo)
+		go detectCurrentEndpoints(peersGen, peerUpdate.Peers, peerUpdate.HostNetworkInfo)
 	}
 	syncEgressDomains(peerUpdate.EgressWithDomains)
 	peerUpdate.DnsNameservers = FilterDnsNameservers(peerUpdate.DnsNameservers)
@@ -767,6 +766,12 @@ func resetInterfaceFunc() {
 	wireguard.EgressResetCh <- struct{}{}
 }
 
+func detectCurrentEndpoints(gen uint64, peers []wgtypes.PeerConfig, info models.HostInfoMap) {
+	if wireguard.HostPeersCurrent(gen) {
+		handleEndpointDetection(peers, info)
+	}
+}
+
 // handleEndpointDetection - select best interface for each peer and set it as endpoint
 func handleEndpointDetection(peers []wgtypes.PeerConfig, peerInfo models.HostInfoMap) {
 	server := config.GetServer(config.CurrServer)
@@ -791,7 +796,7 @@ func handleEndpointDetection(peers []wgtypes.PeerConfig, peerInfo models.HostInf
 	}
 	for idx := range peers {
 		peerPubKey := peers[idx].PublicKey.String()
-		if wireguard.ShouldSkipEndpointDetection(peerPubKey) {
+		if peers[idx].Remove || wireguard.ShouldSkipEndpointDetection(peerPubKey) {
 			continue
 		}
 		if wireguard.EndpointDetectedAlready(peerPubKey) {
@@ -1034,9 +1039,8 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 		cache.EndpointCache.Clear()
 		cache.SkipEndpointCache.Clear()
 	}
-	config.UpdateHostPeers(pullResponse.Peers)
+	peersGen := wireguard.UpdateHostPeers(pullResponse.Peers, pullResponse.HostNetworkInfo)
 	ifaceRepaired := wireguard.EnsureNodeAddrs()
-	wireguard.ClearEndpointCachesForRemovedPeers(pullResponse.Peers)
 	proxyuplink.UpdatePeerIDs(pullResponse.PeerIDs)
 	config.SetEnablePQC(pullResponse.Host.EnablePQC)
 	if pullResponse.Host.EnablePQC {
@@ -1138,7 +1142,7 @@ func mqFallbackPull(pullResponse models.HostPull, resetInterface, replacePeers b
 		}
 	}
 	if pullResponse.ServerConfig.EndpointDetection {
-		go handleEndpointDetection(pullResponse.Peers, pullResponse.HostNetworkInfo)
+		go detectCurrentEndpoints(peersGen, pullResponse.Peers, pullResponse.HostNetworkInfo)
 	}
 	syncEgressDomains(pullResponse.EgressWithDomains)
 	pullResponse.DnsNameservers = FilterDnsNameservers(pullResponse.DnsNameservers)

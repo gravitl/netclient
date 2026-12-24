@@ -165,7 +165,7 @@ func applyReconnectInProcess(pull models.HostPull, wantIGW bool) error {
 	// to reinstall instead of early-returning on a stale iface-address cache.
 	wireguard.InvalidateEgressRouteCache()
 	if len(pull.Peers) > 0 {
-		config.UpdateHostPeers(pull.Peers)
+		wireguard.UpdatePulledPeers(pull)
 	}
 	if err := wireguard.SetPeers(true); err != nil {
 		return err
@@ -274,7 +274,7 @@ func applyInternetGwAfterReconnect(pull models.HostPull, pullErr error) {
 			time.Sleep(igwApplyInterval)
 			if p, _, _, err := pullForReconnect(false, true, false); err == nil {
 				resp = p
-				config.UpdateHostPeers(p.Peers)
+				wireguard.UpdatePulledPeers(p)
 				_ = wireguard.SetPeers(true)
 			}
 		}
