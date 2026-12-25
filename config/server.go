@@ -80,7 +80,7 @@ func ReadServerConf() error {
 			serverMutex.Unlock()
 		}
 	}()
-	lockfile := filepath.Join(os.TempDir(), ServerLockfile)
+	lockfile := filepath.Join(GetNetclientPath(), ServerLockfile)
 	file := GetNetclientPath() + "servers.json"
 	if err = Lock(lockfile); err != nil {
 		return err
@@ -105,7 +105,7 @@ func WriteServerConfig() error {
 	return WriteJSONAtomic(
 		filepath.Join(GetNetclientPath(), "servers.json"),
 		Servers,
-		filepath.Join(os.TempDir(), ServerLockfile),
+		filepath.Join(GetNetclientPath(), ServerLockfile),
 		0700,
 	)
 }

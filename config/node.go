@@ -39,7 +39,7 @@ func ReadNodeConfig() error {
 			nodeMutex.Unlock()
 		}
 	}()
-	lockfile := filepath.Join(os.TempDir(), NodeLockfile)
+	lockfile := filepath.Join(GetNetclientPath(), NodeLockfile)
 	file := GetNetclientPath() + "nodes.json"
 	if err = Lock(lockfile); err != nil {
 		return err
@@ -152,7 +152,7 @@ func WriteNodeConfig() error {
 	return WriteJSONAtomic(
 		filepath.Join(GetNetclientPath(), "nodes.json"),
 		Nodes,
-		filepath.Join(os.TempDir(), NodeLockfile),
+		filepath.Join(GetNetclientPath(), NodeLockfile),
 		0700,
 	)
 }
