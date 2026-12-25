@@ -1,6 +1,7 @@
 package firewall
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -1334,7 +1335,11 @@ func (n *nftablesManager) removeJumpRules() {
 }
 
 func genRuleKey(rule ...string) string {
-	return strings.Join(rule, ":")
+	key := strings.Join(rule, ":")
+	if len(key) > unix.NFT_USERDATA_MAXLEN {
+		return fmt.Sprintf("%s:sha256:%x", netmakerSignature, sha256.Sum256([]byte(key)))
+	}
+	return key
 }
 
 func (n *nftablesManager) getExprForProto(proto models.Protocol, isv4 bool) []expr.Any {
