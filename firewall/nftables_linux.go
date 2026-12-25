@@ -1,7 +1,9 @@
 package firewall
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -2280,14 +2282,11 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 					if dstI.IP == nil {
 						continue
 					}
-					ruleSpec := []string{"-s", ip.String()}
-					if aclRule.AllowedProtocol.String() != "" && aclRule.AllowedProtocol != schema.ALL {
-						ruleSpec = append(ruleSpec, "-p", aclRule.AllowedProtocol.String())
-					}
-					if len(aclRule.AllowedPorts) > 0 {
-						ruleSpec = append(ruleSpec, "--dport",
-							strings.Join(aclRule.AllowedPorts, ","))
-					}
+					// Rule keys are stored as UserData, which the kernel caps at 256 bytes, so the key is
+					// a SHA-256 of the owning ACL and the whole match, destination included.
+					sum := sha256.Sum256([]byte(genRuleKey(aclRule.ID, "-s", ip.String(), "-d", dstI.String(),
+						"-p", aclRule.AllowedProtocol.String(), "--dport", strings.Join(aclRule.AllowedPorts, ","))))
+					ruleSpec := []string{"-m", "comment", "--comment", hex.EncodeToString(sum[:])}
 					ruleSpec = append(ruleSpec, "-j", "ACCEPT")
 					ruleSpec = appendNetmakerCommentToRule(ruleSpec)
 					n.deleteRule(defaultIpTable, aclInputRulesChain, genRuleKey(ruleSpec...))
