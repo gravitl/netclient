@@ -27,6 +27,9 @@ func ProcessAclRules(server string, fwUpdate *models.FwUpdate) {
 	if fwCrtl == nil {
 		return
 	}
+	if nft, ok := fwCrtl.(interface{ reconcileACLs() }); ok {
+		defer nft.reconcileACLs()
+	}
 	if fwUpdate.AllowAll {
 		fwCrtl.ChangeACLInTarget(targetAccept)
 		fwCrtl.ChangeACLFwdTarget(targetAccept)

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +32,7 @@ type nftablesManager struct {
 	engressRules serverrulestable
 	aclRules     serverrulestable
 	mux          sync.Mutex
+	dirtyACLs    map[nftACLKey]struct{}
 }
 
 func init() {
@@ -1169,6 +1172,8 @@ func (n *nftablesManager) getChain(tableName, chainName string) (*nftables.Chain
 	return nil, fmt.Errorf("chain %s doesnt exists for table %s: ", chainName, tableName)
 }
 
+var errRuleNotFound = errors.New("no such rule exists")
+
 func (n *nftablesManager) getRule(tableName, chainName, ruleKey string) (*nftables.Rule, error) {
 	rules, err := n.conn.GetRules(
 		&nftables.Table{Name: tableName, Family: nftables.TableFamilyINet},
@@ -1181,7 +1186,7 @@ func (n *nftablesManager) getRule(tableName, chainName, ruleKey string) (*nftabl
 			return rules[idx], nil
 		}
 	}
-	return nil, errors.New("No such rule exists: " + ruleKey)
+	return nil, fmt.Errorf("%w: %s", errRuleNotFound, ruleKey)
 }
 
 //lint:ignore U1000 might be useful in future
@@ -1200,12 +1205,12 @@ func (n *nftablesManager) deleteChain(table, chain string) {
 func (n *nftablesManager) deleteRule(tableName, chainName, ruleKey string) error {
 	rule, err := n.getRule(tableName, chainName, ruleKey)
 	if err != nil {
-		return err
+		return n.trackACLError(chainName, ruleKey, err)
 	}
 	if err := n.conn.DelRule(rule); err != nil {
 		return err
 	}
-	return n.conn.Flush()
+	return n.trackACLError(chainName, ruleKey, n.conn.Flush())
 }
 
 // deleteDockerRule deletes a rule from the Docker's 'ip' family filter table
@@ -1554,11 +1559,11 @@ func (n *nftablesManager) getExprForPort(ports []string) []expr.Any {
 			Offset:       2,
 			Len:          2,
 		},
-		&expr.Lookup{
+		portLookup{&expr.Lookup{
 			SourceRegister: 1,
 			SetName:        set.Name,
 			SetID:          set.ID,
-		},
+		}, ports},
 	}
 }
 
@@ -1819,7 +1824,7 @@ func (n *nftablesManager) InsertIngressRoutingRules(server string, ingressInfo m
 			}
 		}
 		n.conn.InsertRule(nfRule)
-		if err := n.conn.Flush(); err != nil {
+		if err := n.flushACLInsert(nfRule); err != nil {
 			logger.Log(0, fmt.Sprintf("failed to add rule: %v, Err: %v ", ruleSpec, err.Error()))
 		} else {
 			ingressGwRoutes = append(ingressGwRoutes, ruleInfo{
@@ -1985,7 +1990,7 @@ func (n *nftablesManager) AddAclRules(server string, aclRules map[string]models.
 							UserData: []byte(genRuleKey(ruleSpec...)), // Equivalent to the comment in iptables
 						}
 						n.conn.InsertRule(nfRule)
-						if err := n.conn.Flush(); err != nil {
+						if err := n.flushACLInsert(nfRule); err != nil {
 							logger.Log(0, fmt.Sprintf("failed to add rule: %v, Err: %v ", ruleSpec, err.Error()))
 						} else {
 							rules = append(rules, ruleInfo{
@@ -2030,7 +2035,7 @@ func (n *nftablesManager) AddAclRules(server string, aclRules map[string]models.
 						UserData: []byte(genRuleKey(ruleSpec...)), // Equivalent to the comment in iptables
 					}
 					n.conn.InsertRule(nfRule)
-					if err := n.conn.Flush(); err != nil {
+					if err := n.flushACLInsert(nfRule); err != nil {
 						logger.Log(0, fmt.Sprintf("failed to add rule: %v, Err: %v ", ruleSpec, err.Error()))
 					} else {
 						rules = append(rules, ruleInfo{
@@ -2085,7 +2090,7 @@ func (n *nftablesManager) AddAclRules(server string, aclRules map[string]models.
 							UserData: []byte(genRuleKey(ruleSpec...)), // Equivalent to the comment in iptables
 						}
 						n.conn.InsertRule(nfRule)
-						if err := n.conn.Flush(); err != nil {
+						if err := n.flushACLInsert(nfRule); err != nil {
 							logger.Log(0, fmt.Sprintf("failed to add rule: %v, Err: %v ", ruleSpec, err.Error()))
 						} else {
 							rules = append(rules, ruleInfo{
@@ -2130,7 +2135,7 @@ func (n *nftablesManager) AddAclRules(server string, aclRules map[string]models.
 						UserData: []byte(genRuleKey(ruleSpec...)), // Equivalent to the comment in iptables
 					}
 					n.conn.InsertRule(nfRule)
-					if err := n.conn.Flush(); err != nil {
+					if err := n.flushACLInsert(nfRule); err != nil {
 						logger.Log(0, fmt.Sprintf("failed to add rule: %v, Err: %v ", ruleSpec, err.Error()))
 					} else {
 						rules = append(rules, ruleInfo{
@@ -2210,7 +2215,7 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 						UserData: []byte(genRuleKey(ruleSpec...)), // Equivalent to the comment in iptables
 					}
 					n.conn.InsertRule(nfRule)
-					if err := n.conn.Flush(); err != nil {
+					if err := n.flushACLInsert(nfRule); err != nil {
 						logger.Log(0, fmt.Sprintf("failed to add rule: %v, Err: %v ", ruleSpec, err.Error()))
 					} else {
 						rules = append(rules, ruleInfo{
@@ -2255,7 +2260,7 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 					UserData: []byte(genRuleKey(ruleSpec...)), // Equivalent to the comment in iptables
 				}
 				n.conn.InsertRule(nfRule)
-				if err := n.conn.Flush(); err != nil {
+				if err := n.flushACLInsert(nfRule); err != nil {
 					logger.Log(0, fmt.Sprintf("failed to add rule: %v, Err: %v ", ruleSpec, err.Error()))
 				} else {
 					rules = append(rules, ruleInfo{
@@ -2311,7 +2316,7 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 						UserData: []byte(genRuleKey(ruleSpec...)), // Equivalent to the comment in iptables
 					}
 					n.conn.InsertRule(nfRule)
-					if err := n.conn.Flush(); err != nil {
+					if err := n.flushACLInsert(nfRule); err != nil {
 						logger.Log(0, fmt.Sprintf("failed to add rule: %v, Err: %v ", ruleSpec, err.Error()))
 					} else {
 						rules = append(rules, ruleInfo{
@@ -2356,7 +2361,7 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 					UserData: []byte(genRuleKey(ruleSpec...)), // Equivalent to the comment in iptables
 				}
 				n.conn.InsertRule(nfRule)
-				if err := n.conn.Flush(); err != nil {
+				if err := n.flushACLInsert(nfRule); err != nil {
 					logger.Log(0, fmt.Sprintf("failed to add rule: %v, Err: %v ", ruleSpec, err.Error()))
 				} else {
 					rules = append(rules, ruleInfo{
@@ -2383,6 +2388,125 @@ func (n *nftablesManager) UpsertAclRule(server string, aclRule models.AclRule) {
 		ruleTable[aclRule.ID] = rCfg
 	}
 
+}
+
+type nftACLKey struct{ chain, userData string }
+
+// portLookup keeps the ports of an anonymous set, which is lost with its rule.
+type portLookup struct {
+	*expr.Lookup
+	ports []string
+}
+
+// trackACLError leaves a failed policy rule change to reconcileACLs. It returns
+// errors of other rules, including the interface targets in the ACL chains.
+func (n *nftablesManager) trackACLError(chain, userData string, err error) error {
+	if err == nil || errors.Is(err, errRuleNotFound) || (chain != aclInputRulesChain && chain != aclFwdRulesChain) ||
+		strings.HasPrefix(userData, "-i:") || strings.HasPrefix(userData, "-o:") {
+		return err
+	}
+	if n.dirtyACLs == nil {
+		n.dirtyACLs = make(map[nftACLKey]struct{})
+	}
+	n.dirtyACLs[nftACLKey{chain, userData}] = struct{}{}
+	slog.Warn("nftables ACL rule needs reconciliation", "chain", chain, "rule", userData, "error", err)
+	return nil
+}
+
+func (n *nftablesManager) flushACLInsert(rule *nftables.Rule) error {
+	return n.trackACLError(rule.Chain.Name, string(rule.UserData), n.conn.Flush())
+}
+
+// aclMatch drops what may differ between equal rules: the names of port sets,
+// whose ports are in UserData, and the full host masks that ingress rules omit.
+func aclMatch(rule *nftables.Rule) (match []expr.Any) {
+	for _, e := range rule.Exprs {
+		switch x := e.(type) {
+		case *expr.Lookup, portLookup:
+			e = nil
+		case *expr.Bitwise:
+			if slices.Equal(x.Mask, slices.Repeat([]byte{0xff}, int(x.Len))) && slices.Equal(x.Xor, make([]byte, x.Len)) {
+				continue
+			}
+		}
+		match = append(match, e)
+	}
+	return match
+}
+
+// heldACLs returns the distinct rules that the local tables hold in a chain.
+func (n *nftablesManager) heldACLs(chain string) map[string][]*nftables.Rule {
+	held := make(map[string][]*nftables.Rule)
+	for _, servers := range []serverrulestable{n.ingRules, n.engressRules, n.aclRules} {
+		for _, table := range servers {
+			for _, cfg := range table {
+				for _, rules := range cfg.rulesMap {
+					for _, rule := range rules {
+						if nf, ok := rule.nfRule.(*nftables.Rule); ok && rule.chain == chain {
+							if key := string(nf.UserData); indexACL(held[key], nf) < 0 {
+								held[key] = append(held[key], nf)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return held
+}
+
+func indexACL(rules []*nftables.Rule, rule *nftables.Rule) int {
+	return slices.IndexFunc(rules, func(r *nftables.Rule) bool { return reflect.DeepEqual(aclMatch(r), aclMatch(rule)) })
+}
+
+// reconcileACLs makes the rules that saw an nftables error match the local tables.
+// Policies can share a rule, so it is checked until no table holds it.
+func (n *nftablesManager) reconcileACLs() {
+	n.mux.Lock()
+	defer n.mux.Unlock()
+	dirty := make(map[string][]string)
+	for key := range n.dirtyACLs {
+		dirty[key.chain] = append(dirty[key.chain], key.userData)
+	}
+	for chain, keys := range dirty {
+		live, err := n.conn.GetRules(filterTable, &nftables.Chain{Name: chain})
+		if err != nil {
+			slog.Warn("failed to read nftables ACL rules", "chain", chain, "error", err)
+			continue
+		}
+		held := n.heldACLs(chain)
+		for _, userData := range keys {
+			if err := n.reconcileACL(userData, live, held[userData]); err != nil {
+				slog.Warn("failed to reconcile nftables ACL rule", "chain", chain, "rule", userData, "error", err)
+			} else if len(held[userData]) == 0 {
+				delete(n.dirtyACLs, nftACLKey{chain, userData})
+			}
+		}
+	}
+}
+
+func (n *nftablesManager) reconcileACL(userData string, live, missing []*nftables.Rule) error {
+	for _, rule := range live {
+		if string(rule.UserData) != userData {
+			continue
+		}
+		if i := indexACL(missing, rule); i >= 0 {
+			missing = slices.Delete(missing, i, i+1)
+		} else if err := n.conn.DelRule(rule); err != nil {
+			return err
+		}
+	}
+	for _, rule := range missing {
+		add := *rule
+		for i, e := range rule.Exprs {
+			if lookup, ok := e.(portLookup); ok {
+				// Its set went with the rule: rebuild the port payload and lookup.
+				add.Exprs = slices.Concat(rule.Exprs[:i-1], n.getExprForPort(lookup.ports), rule.Exprs[i+1:])
+			}
+		}
+		n.conn.InsertRule(&add)
+	}
+	return n.conn.Flush()
 }
 
 func (n *nftablesManager) DeleteAclRule(server, aclID string) {
@@ -2514,7 +2638,7 @@ func (n *nftablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 							UserData: []byte(genRuleKey(ruleSpec...)), // Equivalent to the comment in iptables
 						}
 						n.conn.InsertRule(nfRule)
-						if err := n.conn.Flush(); err != nil {
+						if err := n.flushACLInsert(nfRule); err != nil {
 							logger.Log(0, fmt.Sprintf("failed to add rule: %v, Err: %v ", ruleSpec, err.Error()))
 						} else {
 							rules = append(rules, ruleInfo{
@@ -2559,7 +2683,7 @@ func (n *nftablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 						UserData: []byte(genRuleKey(ruleSpec...)), // Equivalent to the comment in iptables
 					}
 					n.conn.InsertRule(nfRule)
-					if err := n.conn.Flush(); err != nil {
+					if err := n.flushACLInsert(nfRule); err != nil {
 						logger.Log(0, fmt.Sprintf("failed to add rule: %v, Err: %v ", ruleSpec, err.Error()))
 					} else {
 						rules = append(rules, ruleInfo{
@@ -2613,7 +2737,7 @@ func (n *nftablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 							UserData: []byte(genRuleKey(ruleSpec...)), // Equivalent to the comment in iptables
 						}
 						n.conn.InsertRule(nfRule)
-						if err := n.conn.Flush(); err != nil {
+						if err := n.flushACLInsert(nfRule); err != nil {
 							logger.Log(0, fmt.Sprintf("failed to add rule: %v, Err: %v ", ruleSpec, err.Error()))
 						} else {
 							rules = append(rules, ruleInfo{
@@ -2657,7 +2781,7 @@ func (n *nftablesManager) AddAclEgressRules(server string, egressInfo models.Egr
 						UserData: []byte(genRuleKey(ruleSpec...)), // Equivalent to the comment in iptables
 					}
 					n.conn.InsertRule(nfRule)
-					if err := n.conn.Flush(); err != nil {
+					if err := n.flushACLInsert(nfRule); err != nil {
 						logger.Log(0, fmt.Sprintf("failed to add rule: %v, Err: %v ", ruleSpec, err.Error()))
 					} else {
 						rules = append(rules, ruleInfo{
