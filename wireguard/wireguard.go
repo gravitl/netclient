@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -205,7 +206,7 @@ func InternetGwHostIPs(publicKey string) []net.IP {
 
 	if pk, err := wgtypes.ParseKey(publicKey); err == nil {
 		if host := config.Netclient(); host != nil {
-			for _, p := range host.HostPeers {
+			for _, p := range config.HostPeersSnapshot() {
 				if p.PublicKey != pk || p.Endpoint == nil {
 					continue
 				}
@@ -269,7 +270,7 @@ func NonExitPeerHostIPs(exitPublicKey string) []net.IP {
 	}
 
 	if host := config.Netclient(); host != nil {
-		for _, p := range host.HostPeers {
+		for _, p := range config.HostPeersSnapshot() {
 			if p.Remove || p.Endpoint == nil || p.Endpoint.IP == nil {
 				continue
 			}
@@ -343,7 +344,7 @@ func CollectUnderlayPinIPs() []net.IP {
 		return nil
 	}
 	gw4, gw6 := NormalizeIGWNexthops(nc.CurrGwNmIP, nc.CurrGwNmIP6)
-	if igw, ok := FindInternetGwPeer(nc.HostPeers, gw4, gw6); ok {
+	if igw, ok := FindInternetGwPeer(config.HostPeersSnapshot(), gw4, gw6); ok {
 		return IGWUnderlayPinIPs(igw.PublicKey.String())
 	}
 	return allKnownPeerUnderlayIPs()
@@ -367,7 +368,7 @@ func allKnownPeerUnderlayIPs() []net.IP {
 		ips = append(ips, append(net.IP(nil), ip...))
 	}
 	if host := config.Netclient(); host != nil {
-		for _, p := range host.HostPeers {
+		for _, p := range config.HostPeersSnapshot() {
 			if p.Endpoint != nil {
 				add(p.Endpoint.IP)
 			}
@@ -453,7 +454,7 @@ func exitNodeUnderlayPinIPs() []net.IP {
 
 // ShouldReplace - checks curr peers and incoming peers to see if the peers should be replaced
 func ShouldReplace(incomingPeers []wgtypes.PeerConfig) bool {
-	hostPeers := config.Netclient().HostPeers
+	hostPeers := config.HostPeersSnapshot()
 	if len(incomingPeers) != len(hostPeers) {
 		return true
 	}
@@ -488,14 +489,15 @@ func SetPeers(replace bool) error {
 			Peers:        nil,
 		})
 	}
-	peers := config.HostPeersSnapshot()
+	published := config.HostPeersSnapshot()
 	server := config.GetServer(config.CurrServer)
 	if server == nil {
 		return errors.New("server config not found")
 	}
 	// Drop sticky LAN detections inside AllowedIPs/egress before reapplying
 	// cache; this apply uses server-published HostPeers endpoints instead.
-	DropMeshRoutedEndpointCache(HostPeerAllowedIPs())
+	peerAllowed := hostPeerAllowedIPs(published)
+	DropMeshRoutedEndpointCache(peerAllowed)
 	data := getHAEgressDataForProcessing(server.MetricsPort)
 	// Relayed/auto-relayed peers are published with a nil endpoint so WireGuard
 	// can learn the NAT mapping from the first handshake. Incremental peer
@@ -505,8 +507,9 @@ func SetPeers(replace bool) error {
 	if !replace {
 		livePeers, _ = GetPeersFromDevice(ncutils.GetInterfaceName())
 	}
-	for i := range peers {
-		peer := peers[i]
+	// Keep the published endpoints and AllowedIPs intact for detection while adjusting the interface copy.
+	peers := slices.Clone(published)
+	for i, peer := range peers {
 		if peer.Endpoint != nil && (peer.Endpoint.IP == nil || peer.Endpoint.IP.IsUnspecified()) {
 			peer.Endpoint = nil
 		}
@@ -514,7 +517,7 @@ func SetPeers(replace bool) error {
 			preserveLearnedEndpoint(&peer, livePeers)
 		}
 		if !peer.Remove {
-			_ = checkForBetterEndpoint(&peer)
+			_ = checkForBetterEndpoint(&peer, published, peerAllowed)
 			// set egress routes on correct peer
 			_ = checkIfEgressHAPeer(&peer, data)
 		}
@@ -603,11 +606,11 @@ func apply(c *wgtypes.Config) error {
 
 // returns if better endpoint has been calculated for this peer already
 // if so sets it and returns true
-func checkForBetterEndpoint(peer *wgtypes.PeerConfig) bool {
+func checkForBetterEndpoint(peer *wgtypes.PeerConfig, peers []wgtypes.PeerConfig, peerAllowed []net.IPNet) bool {
 	if peer == nil {
 		return false
 	}
-	if ShouldSkipEndpointDetection(peer.PublicKey.String()) {
+	if shouldSkipEndpointDetection(peer.PublicKey.String(), peers) {
 		return false
 	}
 	if endpoint, ok := cache.EndpointCache.Load(peer.PublicKey.String()); ok && endpoint != nil {
@@ -619,7 +622,7 @@ func checkForBetterEndpoint(peer *wgtypes.PeerConfig) bool {
 		// Drop sticky false-positives: VPC/LAN IPs reachable only via egress
 		// must not replace the server-published underlay.
 		if cacheEndpoint.Endpoint != nil &&
-			IsMeshRoutedEndpointIP(cacheEndpoint.Endpoint.IP, HostPeerAllowedIPs()) {
+			IsMeshRoutedEndpointIP(cacheEndpoint.Endpoint.IP, peerAllowed) {
 			cache.EndpointCache.Delete(peer.PublicKey.String())
 			return false
 		}
@@ -655,7 +658,7 @@ func RestoreHostPeerEndpoint(endpoint string) {
 	if host == nil {
 		return
 	}
-	for _, p := range host.HostPeers {
+	for _, p := range config.HostPeersSnapshot() {
 		if p.Remove || p.Endpoint == nil || p.Endpoint.String() != endpoint {
 			continue
 		}
@@ -686,14 +689,14 @@ func EndpointDetectedAlready(peerPubKey string) bool {
 // HostNetworkInfo false-positives peers that share the exit's VPC/LAN and can
 // rewrite underlay endpoints to unreachable 10.x addresses.
 func ShouldSkipAllEndpointDetection() bool {
+	return shouldSkipAllEndpointDetection(config.HostPeersSnapshot())
+}
+
+func shouldSkipAllEndpointDetection(peers []wgtypes.PeerConfig) bool {
 	if IGWRoutingActive() {
 		return true
 	}
-	host := config.Netclient()
-	if host == nil {
-		return false
-	}
-	for _, p := range host.HostPeers {
+	for _, p := range peers {
 		if p.Remove {
 			continue
 		}
@@ -713,21 +716,21 @@ func ShouldSkipAllEndpointDetection() bool {
 // 10.x addresses that break TCP divert and blackhole UDP after IGW install.
 // Also true for every peer while ShouldSkipAllEndpointDetection is set.
 func ShouldSkipEndpointDetection(peerPubKey string) bool {
-	if ShouldSkipAllEndpointDetection() {
+	return shouldSkipEndpointDetection(peerPubKey, config.HostPeersSnapshot())
+}
+
+func shouldSkipEndpointDetection(peerPubKey string, peers []wgtypes.PeerConfig) bool {
+	if shouldSkipAllEndpointDetection(peers) {
 		return true
 	}
 	if peerPubKey == "" {
-		return false
-	}
-	host := config.Netclient()
-	if host == nil {
 		return false
 	}
 	pk, err := wgtypes.ParseKey(peerPubKey)
 	if err != nil {
 		return false
 	}
-	for _, p := range host.HostPeers {
+	for _, p := range peers {
 		if p.PublicKey != pk || p.Remove {
 			continue
 		}
@@ -739,7 +742,7 @@ func ShouldSkipEndpointDetection(peerPubKey string) bool {
 		}
 	}
 	if ep := clientRelayEndpoint(); ep != "" {
-		for _, p := range host.HostPeers {
+		for _, p := range peers {
 			if p.PublicKey == pk && p.Endpoint != nil && p.Endpoint.String() == ep {
 				return true
 			}

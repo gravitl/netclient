@@ -167,7 +167,7 @@ func handlePQFrame(conn net.Conn, br *bufio.Reader, first pqc.Frame) error {
 
 func actualPeersFromHostPeers() []pqc.ActualPeer {
 	var out []pqc.ActualPeer
-	for _, p := range config.Netclient().HostPeers {
+	for _, p := range config.HostPeersSnapshot() {
 		out = append(out, pqc.PeerFromWGConfig(p))
 	}
 	return out
@@ -223,7 +223,7 @@ func SetPeerEndpoint(peerPubKey string, value cache.EndpointCacheValue) error {
 		return nil
 	}
 
-	currentServerPeers := config.Netclient().HostPeers
+	currentServerPeers := config.HostPeersSnapshot()
 	for i := range currentServerPeers {
 		currPeer := currentServerPeers[i]
 		if !currPeer.Remove && currPeer.PublicKey.String() == peerPubKey { // filter for current peer to overwrite endpoint

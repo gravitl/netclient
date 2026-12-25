@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -280,6 +281,24 @@ func HostPeersSnapshot() []wgtypes.PeerConfig {
 	return out
 }
 
+// CleanHostPeers clears endpoints without an IP and returns a copy for the interface.
+func CleanHostPeers() []wgtypes.PeerConfig {
+	netclientCfgMutex.Lock()
+	defer netclientCfgMutex.Unlock()
+	peers := slices.Clone(netclient.HostPeers)
+	changed := false
+	for i, peer := range peers {
+		if peer.Endpoint != nil && peer.Endpoint.IP == nil {
+			peers[i].Endpoint = nil
+			changed = true
+		}
+	}
+	if changed {
+		netclient.HostPeers = slices.Clone(peers)
+	}
+	return peers
+}
+
 func SetNetclientServerContext(id uuid.UUID, tenantID string) {
 	netclientCfgMutex.Lock()
 	defer netclientCfgMutex.Unlock()
@@ -341,19 +360,18 @@ func DeleteClientNodes() {
 
 // RemoveServerHostPeerCfg - sets remove flag for all peers on the given server peers
 func RemoveServerHostPeerCfg() {
-	netclient := Netclient()
+	netclientCfgMutex.Lock()
 	if netclient.HostPeers == nil {
 		netclient.HostPeers = []wgtypes.PeerConfig{}
+		netclientCfgMutex.Unlock()
 		return
 	}
-	peers := netclient.HostPeers
+	peers := slices.Clone(netclient.HostPeers)
 	for i := range peers {
-		peer := peers[i]
-		peer.Remove = true
-		peers[i] = peer
+		peers[i].Remove = true
 	}
 	netclient.HostPeers = peers
-	UpdateNetclient(*netclient)
+	netclientCfgMutex.Unlock()
 	_ = WriteNetclientConfig()
 }
 

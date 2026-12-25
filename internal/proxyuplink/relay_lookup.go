@@ -68,11 +68,7 @@ func hostPeerEndpoint(pubKeyStr string) string {
 	if err != nil {
 		return ""
 	}
-	host := config.Netclient()
-	if host == nil {
-		return ""
-	}
-	for _, p := range host.HostPeers {
+	for _, p := range config.HostPeersSnapshot() {
 		if p.PublicKey == pk && p.Endpoint != nil {
 			return p.Endpoint.String()
 		}
