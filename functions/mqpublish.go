@@ -19,7 +19,6 @@ import (
 	"github.com/gravitl/netclient/metrics"
 	"github.com/gravitl/netclient/ncutils"
 	"github.com/gravitl/netclient/networking"
-	"github.com/gravitl/netclient/posture"
 	"github.com/gravitl/netclient/wireguard"
 	"github.com/gravitl/netmaker/logger"
 	"github.com/gravitl/netmaker/models"
@@ -34,38 +33,16 @@ import (
 // buildHostUpdatePayload returns the payload to JSON-encode for either the
 // HTTP fallback PUT or the MQTT publish path.
 func buildHostUpdatePayload(hu models.HostUpdate) models.HostUpdate {
-	posture.ApplyIdentity(&hu.Host)
-	syncHostIdentityToConfig(hu.Host)
+	identity, changed := refreshHostIdentity()
+	hu.Host.EntraDeviceID = identity.EntraDeviceID
+	hu.Host.SerialNumber = identity.SerialNumber
+	hu.Host.HardwareUUID = identity.HardwareUUID
+	if changed {
+		if err := writeIdentityConfig(); err != nil {
+			slog.Warn("failed to persist host identity to config", "error", err)
+		}
+	}
 	return hu
-}
-
-// syncHostIdentityToConfig mirrors freshly collected identity into netclient.json.
-func syncHostIdentityToConfig(host schema.Host) {
-	hostCfg := config.Netclient()
-	if hostCfg == nil {
-		return
-	}
-	updated := *hostCfg
-	changed := false
-	if host.EntraDeviceID != "" && updated.EntraDeviceID != host.EntraDeviceID {
-		updated.EntraDeviceID = host.EntraDeviceID
-		changed = true
-	}
-	if host.SerialNumber != "" && updated.SerialNumber != host.SerialNumber {
-		updated.SerialNumber = host.SerialNumber
-		changed = true
-	}
-	if host.HardwareUUID != "" && updated.HardwareUUID != host.HardwareUUID {
-		updated.HardwareUUID = host.HardwareUUID
-		changed = true
-	}
-	if !changed {
-		return
-	}
-	config.UpdateNetclient(updated)
-	if err := config.WriteNetclientConfig(); err != nil {
-		slog.Warn("failed to persist host identity to config", "error", err)
-	}
 }
 
 const (
