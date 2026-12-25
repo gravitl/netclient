@@ -837,6 +837,7 @@ func (m *Manager) establishPeer(key PeerKey) {
 		st.mu.Lock()
 		st.Status = StatusFailed
 		st.FailedStage = "establish"
+		AbandonNegotiated(st)
 		ScheduleRetry(st)
 		st.mu.Unlock()
 		return
@@ -907,6 +908,7 @@ func (m *Manager) rotatePeer(key PeerKey, local string, port int) {
 		slog.Debug("[pqc] rotate FAILED", "peer", shortKey(key.PeerPublicKey), "err", err)
 		st.mu.Lock()
 		st.FailedStage = "rotate"
+		AbandonNegotiated(st)
 		if st.InstalledPSK != nil && !st.VerifiedProtected {
 			st.Status = StatusFailed
 			ScheduleRetry(st)

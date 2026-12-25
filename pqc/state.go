@@ -111,9 +111,18 @@ func (s *PeerPQState) ClearSecrets() {
 
 // PromotePending marks the already-installed pending key as verified.
 // InstallPending already moved the prior installed key into PreviousPSK, so
-// promotion must keep that rollback material.
+// promotion must keep that rollback material. Without a pending key this is a
+// re-verification of the installed key, which only becomes verified again.
 func (s *PeerPQState) PromotePending() {
-	if s == nil || s.PendingPSK == nil {
+	if s == nil {
+		return
+	}
+	if s.PendingPSK == nil {
+		if s.InstalledPSK != nil {
+			s.Activation = PhaseVerified
+			s.VerifiedProtected = true
+			s.Status = StatusActive
+		}
 		return
 	}
 	if s.InstalledPSK == nil {

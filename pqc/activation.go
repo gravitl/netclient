@@ -129,6 +129,26 @@ func WaitAndVerify(st *PeerPQState, wg WireGuardController) error {
 	return errors.New("pqc: activation verification timeout")
 }
 
+// AbandonNegotiated drops a negotiated PSK whose activation did not complete.
+// The peer may already have installed it, so an installed PSK must be verified by
+// a new handshake again; without one the peer is re-established over the broker.
+// Caller must hold st.mu.
+func AbandonNegotiated(st *PeerPQState) {
+	if st == nil || st.Activation != PhaseNegotiated {
+		return
+	}
+	clear32(st.PendingPSK)
+	st.PendingPSK = nil
+	st.PendingEpoch = 0
+	st.VerifiedProtected = false
+	if st.InstalledPSK == nil {
+		st.Activation = PhaseNone
+		return
+	}
+	st.Activation = PhaseInstalled
+	st.HandshakeAfter = time.Now()
+}
+
 // ActivationUnresolved reports whether a new rotation must not start.
 // Caller must hold st.mu.
 func ActivationUnresolved(st *PeerPQState) bool {

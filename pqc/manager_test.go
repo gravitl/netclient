@@ -1,8 +1,10 @@
 package pqc
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -393,5 +395,159 @@ func TestResetForDaemonRestartClearsSecretsWithoutDeadlock(t *testing.T) {
 	}
 	if m.InstanceID == "old-instance" {
 		t.Fatal("expected a new instance id")
+	}
+}
+
+// dropAfterPrepare answers a rotation on l and closes the connection once
+// ActivatePrepare has arrived, so the initiator never gets the ack.
+func dropAfterPrepare(l net.Listener, local, peer string) error {
+	raw, err := l.Accept()
+	if err != nil {
+		return err
+	}
+	defer raw.Close()
+	_ = raw.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := raw.Write([]byte(local)); err != nil {
+		return err
+	}
+	conn := NewAcceptedConn(raw, bufio.NewReader(raw), local, peer)
+	caps, err := conn.ReadFrame()
+	if err != nil {
+		return err
+	}
+	if err := conn.WriteFrame(MsgCapabilities, EncodeCapabilities(CapabilitiesPayload{
+		Version: ProtocolVersion, Suite: AlgorithmSuite, Enabled: true,
+		LocalWGPK: local, InstanceID: "responder",
+	})); err != nil {
+		return err
+	}
+	first, err := conn.ReadFrame()
+	if err != nil {
+		return err
+	}
+	if _, _, _, err := RunResponderExchange(conn, first, local, peer, caps.Payload, NewReplaySeen()); err != nil {
+		return err
+	}
+	prep, err := conn.ReadFrame()
+	if err != nil {
+		return err
+	}
+	if prep.Type != MsgActivatePrepare {
+		return errBadActivate
+	}
+	return nil
+}
+
+// verifiedPeer returns a manager whose only peer has a verified PSK and is due
+// for rotation. The local side is the elected initiator.
+func verifiedPeer(t *testing.T, port int) (*Manager, PeerKey, *PeerPQState) {
+	t.Helper()
+	local, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !SelectInitiator(local.PublicKey().String(), peer.PublicKey().String()) {
+		local, peer = peer, local
+	}
+	localPub := local.PublicKey().String()
+	m := &Manager{
+		Store:            NewStore(),
+		WG:               &fakeWG{},
+		Replay:           NewReplaySeen(),
+		InstanceID:       "initiator",
+		RotationInterval: DefaultRotationInterval,
+		Peers: func() (string, []ActualPeer, int, bool) {
+			return localPub, []ActualPeer{{
+				PublicKey: peer.PublicKey(),
+				OverlayIP: net.IPv4(127, 0, 0, 1),
+				EnablePQC: true,
+			}}, port, true
+		},
+	}
+	key := PeerKey{LocalPublicKey: localPub, PeerPublicKey: peer.PublicKey().String()}
+	st := m.Store.GetOrCreate(key)
+	var psk [32]byte
+	psk[0] = 6
+	st.InstalledPSK = clone32(psk[:])
+	st.ActiveEpoch = 1
+	st.Activation = PhaseVerified
+	st.VerifiedProtected = true
+	st.Status = StatusActive
+	return m, key, st
+}
+
+func canRotateWhenDue(st *PeerPQState) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.NextRotation = time.Time{}
+	return ShouldRotate(st, PeerActivity{LastHandshake: time.Now()}, false)
+}
+
+func TestRotatePeerRecoversWhenActivateAckIsLost(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	port := l.Addr().(*net.TCPAddr).Port
+	m, key, st := verifiedPeer(t, port)
+	errCh := make(chan error, 1)
+	go func() { errCh <- dropAfterPrepare(l, key.PeerPublicKey, key.LocalPublicKey) }()
+
+	m.rotatePeer(key, key.LocalPublicKey, port)
+	if err := <-errCh; err != nil {
+		t.Fatalf("responder: %v", err)
+	}
+
+	st.mu.Lock()
+	if st.VerifiedProtected || st.Status != StatusFailed {
+		t.Errorf("verified = %v, status = %s; the peer may use the new PSK", st.VerifiedProtected, st.Status)
+	}
+	if st.PendingPSK != nil {
+		t.Error("expected the abandoned PSK to be dropped")
+	}
+	if st.InstalledPSK == nil || st.InstalledPSK[0] != 6 {
+		t.Error("expected the installed PSK to stay in place")
+	}
+	st.NextRotation = time.Time{}
+	retry := NeedsReverify(st)
+	st.mu.Unlock()
+	if !retry {
+		t.Fatal("expected the peer to be re-verified after the backoff")
+	}
+
+	// fakeWG reports a fresh handshake, so the installed PSK verifies again.
+	m.reverifyOrEstablish(key)
+	if !canRotateWhenDue(st) {
+		t.Fatal("expected rotation to resume after re-verification")
+	}
+}
+
+func TestAbandonNegotiatedWithoutInstalledPSK(t *testing.T) {
+	st := &PeerPQState{}
+	ApplyNegotiatedKeys(st, DerivedKeys{}, []byte("id"), 1, ModeInitialReset)
+
+	AbandonNegotiated(st)
+
+	if st.PendingPSK != nil || st.Activation != PhaseNone {
+		t.Fatalf("pending = %v, activation = %q", st.PendingPSK != nil, st.Activation)
+	}
+}
+
+func TestReverifyAfterReplaceRestoresRotation(t *testing.T) {
+	m, key, st := verifiedPeer(t, 0)
+	m.MergePeersForConfigure(key.LocalPublicKey, nil, true)
+
+	m.reverifyOrEstablish(key)
+
+	st.mu.Lock()
+	verified := st.VerifiedProtected
+	st.mu.Unlock()
+	if !verified || !canRotateWhenDue(st) {
+		t.Fatalf("verified = %v; expected re-verified peer to rotate again", verified)
 	}
 }
