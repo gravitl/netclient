@@ -680,9 +680,6 @@ func FirewallHasChanged() bool {
 }
 
 func WriteJSONAtomic(filePath string, data any, lockfile string, perm os.FileMode) error {
-	tmpFile := filePath + ".tmp"
-	backupFile := filePath + ".bak"
-
 	// Ensure parent directory exists
 	configDir := filepath.Dir(filePath)
 	if _, err := os.Stat(configDir); os.IsNotExist(err) {
@@ -702,49 +699,95 @@ func WriteJSONAtomic(filePath string, data any, lockfile string, perm os.FileMod
 	}
 	defer Unlock(lockfile)
 
-	// Write to temp file
-	f, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	encoded, err := json.MarshalIndent(data, "", "    ")
+	if err != nil {
+		return fmt.Errorf("failed to encode JSON: %w", err)
+	}
+	return writeFileAtomic(filePath, append(encoded, '\n'), perm, true)
+}
+
+func replaceConfigFile(temp, target string) error {
+	if runtime.GOOS != "windows" {
+		return os.Rename(temp, target)
+	}
+	// On Windows, Root.Rename can replace the file during a concurrent Stat.
+	dir, err := os.OpenRoot(filepath.Dir(target))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Rename(filepath.Base(temp), filepath.Base(target))
+}
+
+func backupCurrentConfig(filePath string, perm os.FileMode) error {
+	var dest any
+	switch filepath.Base(filePath) {
+	case "netclient.json":
+		dest = new(Config)
+	case "nodes.json":
+		dest = new(NodeMap)
+	case "servers.json":
+		dest = new(map[string]Server)
+	case desiredConnectionsFile:
+		dest = new(desiredConnectionsStore)
+	default:
+		dest = new(json.RawMessage)
+	}
+	current, err := os.ReadFile(filePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("error reading existing config file: %w", err)
+	}
+	if strings.TrimSpace(string(current)) == "null" || json.Unmarshal(current, dest) != nil {
+		return nil
+	}
+	// A host without an ID is the placeholder written before initialization.
+	if host, ok := dest.(*Config); ok && host.ID == uuid.Nil {
+		return nil
+	}
+	if err := writeFileAtomic(filePath+".bak", current, perm, false); err != nil {
+		return fmt.Errorf("failed to update the backup of a config file: %w", err)
+	}
+	return nil
+}
+
+// writeFileAtomic replaces filePath in one rename. Callers hold its lockfile.
+func writeFileAtomic(filePath string, data []byte, perm os.FileMode, keepPrevious bool) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(filePath), filepath.Base(filePath)+".*.tmp")
 	if err != nil {
 		return fmt.Errorf("failed to create temp config file: %w", err)
 	}
-
-	j := json.NewEncoder(f)
-	j.SetIndent("", "    ")
-	if err := j.Encode(data); err != nil {
-		f.Close()
-		return fmt.Errorf("failed to encode JSON: %w", err)
+	defer func() {
+		if err != nil {
+			if removeErr := os.Remove(f.Name()); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+				err = errors.Join(err, removeErr)
+			}
+		}
+	}()
+	if err = f.Chmod(perm); err == nil {
+		_, err = f.Write(data)
 	}
-	if err := f.Sync(); err != nil {
+	if err == nil {
+		err = f.Sync()
+	}
+	if err != nil {
 		f.Close()
-		return fmt.Errorf("failed to sync file: %w", err)
+		return fmt.Errorf("failed to write temp config file: %w", err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("failed to close temp file: %w", err)
 	}
 
-	// Remove old backup if it exists
-	_ = os.Remove(backupFile)
-
-	// Backup existing file
-	if _, err := os.Stat(filePath); err == nil {
-		if err := os.Rename(filePath, backupFile); err != nil {
-			return fmt.Errorf("failed to backup file: %w", err)
+	if keepPrevious {
+		if err := backupCurrentConfig(filePath, perm); err != nil {
+			return err
 		}
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("error checking existing file: %w", err)
 	}
-
-	// Windows-specific rename handling
-	if runtime.GOOS == "windows" {
-		time.Sleep(50 * time.Millisecond)
-		_ = os.Remove(filePath)
-	}
-
-	// Rename temp → final
-	if err := os.Rename(tmpFile, filePath); err != nil {
+	if err := replaceConfigFile(f.Name(), filePath); err != nil {
 		return fmt.Errorf("failed to rename temp file to final: %w", err)
 	}
-
 	return nil
 }
 
