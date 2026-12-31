@@ -65,7 +65,7 @@ func Register(token string) error {
 	headers.Set("Content-Type", "application/json")
 	headers.Set(scope.HeaderTenantID, serverData.TenantID)
 	posture.ApplyIdentity(&host.Host)
-	respBytes, err := ncutils.SendRequest(http.MethodPost, url, headers, host)
+	respBytes, err := ncutils.SendRequest(http.MethodPost, url, headers, host.Host)
 	if err != nil {
 		if denyErr := auth.AsMDMDenied(err); errors.Is(denyErr, auth.ErrMDMDenied) {
 			fmt.Fprintln(os.Stderr, MDMDeniedMessage)
