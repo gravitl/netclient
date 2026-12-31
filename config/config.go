@@ -85,6 +85,9 @@ var (
 	HostPublicIP6 net.IP
 	// HostNatType - host's NAT type
 	HostNatType string
+	// InDaemon - whether this process is the daemon
+	InDaemon       bool
+	lastFlagFields string // flagFields of netclient when last read or written
 )
 
 // Config configuration for netclient and host as a whole
@@ -371,6 +374,7 @@ func ReadNetclientConfig() (*Config, error) {
 			netclientCfgMutex.Lock()
 			netclient = Config{}
 			netclient = netclientl
+			lastFlagFields = flagFields(netclient)
 			netclientCfgMutex.Unlock()
 		}
 	}()
@@ -412,12 +416,46 @@ func ReadNetclientConfig() (*Config, error) {
 func WriteNetclientConfig() error {
 	netclientCfgMutex.Lock()
 	defer netclientCfgMutex.Unlock()
-	return WriteJSONAtomic(
+	last := flagFields(netclient)
+	netclient := configFile(netclient)
+	err := WriteJSONAtomic(
 		filepath.Join(GetNetclientPath(), "netclient.json"),
 		netclient,
 		filepath.Join(os.TempDir(), ConfigLockfile),
 		0700,
 	)
+	if err == nil {
+		lastFlagFields = last
+	}
+	return err
+}
+
+// configFile is a Config that WriteJSONAtomic encodes under the lockfile, where
+// the daemon can see what a command has written in the meantime.
+type configFile Config
+
+func (c configFile) MarshalJSON() ([]byte, error) {
+	var disk Config
+	data, err := os.ReadFile(filepath.Join(GetNetclientPath(), "netclient.json"))
+	if InDaemon && err == nil && json.Unmarshal(data, &disk) == nil && disk.ID == c.ID {
+		return json.Marshal(keepFlagFields(Config(c), disk, lastFlagFields))
+	}
+	return json.Marshal(Config(c))
+}
+
+func flagFields(c Config) string {
+	return fmt.Sprintf("%q %q %q %d %t %v %v %t", c.Name, c.Interface, c.FirewallInUse, c.ListenPort, c.IsStaticPort, c.EndpointIP, c.EndpointIPv6, c.IsStatic)
+}
+
+// keepFlagFields returns ours with all fields that join and push set by flag as
+// on disk, if any of them has changed there since last.
+func keepFlagFields(ours, disk Config, last string) Config {
+	if flagFields(disk) != last {
+		ours.Name, ours.Interface, ours.FirewallInUse = disk.Name, disk.Interface, disk.FirewallInUse
+		ours.ListenPort, ours.IsStaticPort = disk.ListenPort, disk.IsStaticPort
+		ours.EndpointIP, ours.EndpointIPv6, ours.IsStatic = disk.EndpointIP, disk.EndpointIPv6, disk.IsStatic
+	}
+	return ours
 }
 
 // GetNetclientPath - returns path to netclient config directory
