@@ -5,6 +5,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/gravitl/netclient/functions"
 	"github.com/gravitl/netmaker/logger"
@@ -29,6 +30,7 @@ netclient leave my-network`,
 			for _, fault := range faults {
 				fmt.Println(fault.Error())
 			}
+			os.Exit(1)
 		} else {
 			fmt.Println("successfully left network ", args[0])
 		}

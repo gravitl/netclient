@@ -53,7 +53,12 @@ func LeaveNetwork(network string, isDaemon bool) ([]error, error) {
 		return faults, fmt.Errorf("not connected to network: %s", network)
 	}
 	if err := deleteNodeFromServer(&node); err != nil {
-		fmt.Printf("error deleting nodes from server %v", err)
+		if isDaemon {
+			// not a failure: the server has often deleted the node already
+			fmt.Printf("error deleting nodes from server %v", err)
+		} else {
+			faults = append(faults, fmt.Errorf("error deleting node from server: %w", err))
+		}
 	}
 	// remove node from config
 	if err := deleteLocalNetwork(&node); err != nil {
