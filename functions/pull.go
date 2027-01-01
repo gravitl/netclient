@@ -49,7 +49,10 @@ func fetchHostPull(resetIfFailedOvered, refresh bool) (models.HostPull, error) {
 		}
 		return models.HostPull{}, err
 	}
+	return requestHostPull(server, token, resetIfFailedOvered, refresh)
+}
 
+func requestHostPull(server *config.Server, token string, resetIfFailedOvered, refresh bool) (models.HostPull, error) {
 	url := fmt.Sprintf("%s/api/v1/host?reset_failovered=%v&refresh=%v",
 		config.APIBaseURL(config.NormalizeServerAPI(server.API)), resetIfFailedOvered, refresh)
 	headers := make(http.Header)

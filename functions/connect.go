@@ -4,13 +4,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"strings"
 	"time"
 
+	"github.com/gravitl/netclient/auth"
 	"github.com/gravitl/netclient/config"
 	"github.com/gravitl/netclient/daemon"
 	"github.com/gravitl/netclient/dns"
 	"github.com/gravitl/netclient/wireguard"
 	"github.com/gravitl/netmaker/logger"
+	"github.com/gravitl/netmaker/models"
+	"github.com/gravitl/netmaker/schema"
 )
 
 // Disconnect disconnects a node from the given network
@@ -20,6 +25,11 @@ func Disconnect(network string) error {
 
 // Connect will attempt to connect a node on given network
 func Connect(network string) error {
+	if _, ok := config.GetNodes()[network]; !ok && !daemon.IsDaemonProcess() && config.CurrServer != "" {
+		if server := config.GetServer(config.CurrServer); server != nil && strings.TrimSpace(server.Server) != "" {
+			return connectFromServer(server, network)
+		}
+	}
 	return connectNetwork(network, true)
 }
 
@@ -99,6 +109,43 @@ func connectNetwork(network string, restart bool) error {
 	}
 	go callFinishDesktopConnect(network, token)
 	return nil
+}
+
+func connectFromServer(server *config.Server, network string) error {
+	token, err := auth.AuthenticateWithOptions(server, config.Netclient(), auth.AuthenticateOptions{})
+	if err != nil {
+		return err
+	}
+	pull, err := requestHostPull(server, token, false, false)
+	if err != nil {
+		return err
+	}
+	for _, node := range pull.Nodes {
+		if node.Network != network || node.PendingDelete || node.Action == schema.NODE_DELETE {
+			continue
+		}
+		node.Connected = true
+		err := hostServerUpdate(models.HostUpdate{Action: models.UpdateNode, Node: node})
+		// HostPeerUpdate ignores updates when there are no local nodes.
+		if err == nil && len(config.GetNodes()) == 0 {
+			err = daemon.Restart()
+		}
+		if err != nil {
+			return err
+		}
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			time.Sleep(200 * time.Millisecond)
+			addrs, _ := net.InterfaceAddrs()
+			for _, addr := range addrs {
+				if ip, ok := addr.(*net.IPNet); ok && (ip.IP.Equal(node.Address.IP) || ip.IP.Equal(node.Address6.IP)) {
+					return nil
+				}
+			}
+		}
+		return fmt.Errorf("the server accepted the request, but the daemon did not reconnect %q within 15 seconds", network)
+	}
+	return errors.New("no such network")
 }
 
 // ApplyConnectionChange brings the live interface in line with the new node set
