@@ -66,6 +66,7 @@ func Daemon() {
 	// Distinct marker so a copied Windows binary can be verified in winsw/console logs.
 	slog.Debug("build marker: connect-disconnect skips host pull (NM-356)")
 	daemon.SetDaemonMode()
+	config.InDaemon = true
 	if daemon.MigrateWindowsService() {
 		logger.Log(0, "windows service retargeted; exiting so Program Files can start")
 		return
