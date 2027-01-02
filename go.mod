@@ -13,8 +13,8 @@ require (
 	github.com/golang-jwt/jwt/v4 v4.5.2
 	github.com/google/nftables v0.3.0
 	github.com/google/uuid v1.6.0
-	github.com/gravitl/netmaker v1.8.1-0.20261220172522-e40e4cb39712
-	github.com/gravitl/proxy v1.0.0
+	github.com/gravitl/netmaker v1.8.1-0.20261223124845-48d3928102b4
+	github.com/gravitl/proxy v0.0.0-20261223124532-08362152db58
 	github.com/gravitl/tcping v0.1.2-0.20230801110928-546055ebde06
 	github.com/hashicorp/go-retryablehttp v0.7.8
 	github.com/hashicorp/go-version v1.9.0
@@ -104,9 +104,4 @@ require (
 	gorm.io/driver/sqlite v1.6.0 // indirect
 	gorm.io/gorm v1.31.2 // indirect
 	gvisor.dev/gvisor v0.0.0-20261223085616-0cccdb92ec0c // indirect
-)
-
-replace (
-	github.com/gravitl/netmaker => ../netmaker
-	github.com/gravitl/proxy => ../proxy
 )
