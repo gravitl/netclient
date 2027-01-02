@@ -41,6 +41,7 @@ func prepareTCPUplinkWireGuard(alreadyRunning bool) (needsRestart bool) {
 	tcpUplinkMu.Lock()
 	defer tcpUplinkMu.Unlock()
 	need := proxyuplink.NeedsUserspaceWG() || appproxy.NeedsUserspaceWG()
+	slog.Debug("appproxy prepare userspace wireguard", "need_userspace", need, "tcp_uplink", proxyuplink.NeedsUserspaceWG(), "app_proxy", appproxy.NeedsUserspaceWG(), "alreadyRunning", alreadyRunning)
 	wireguard.SetNeedTCPUplinkBind(need)
 	slog.Debug("prepareTCPUplinkWireGuard",
 		"need_userspace", need,

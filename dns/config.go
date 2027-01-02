@@ -9,6 +9,7 @@ import (
 
 	"github.com/gravitl/netclient/config"
 	dnsconfig "github.com/gravitl/netclient/dns/config"
+	internal "github.com/gravitl/netclient/internal/appproxy"
 	"github.com/gravitl/netclient/ncutils"
 	"github.com/gravitl/netmaker/logger"
 )
@@ -56,6 +57,11 @@ func Configure() error {
 		}
 	}
 
+	appProxyDomains := internal.MatchDomains()
+	for _, domain := range appProxyDomains {
+		dnsConfig.MatchDomains = appendUniqueDomain(dnsConfig.MatchDomains, domain)
+	}
+
 	// AD domain nameservers should always be prioritized before gateway DNS.
 	for _, ip := range ips {
 		parsed := net.ParseIP(ip)
@@ -83,11 +89,24 @@ func Configure() error {
 		return errors.New("dns config manager not initialized")
 	}
 
-	logger.Log(0, "applying dns:", fmt.Sprintf("split=%v match_all=%v curr_gw=%v nameservers=%v",
+	logger.Log(0, "applying dns:", fmt.Sprintf("split=%v match_all=%v curr_gw=%v nameservers=%v app_proxy_match=%v",
 		dnsConfig.SplitDNS, matchAllDomains, nc != nil && (len(nc.CurrGwNmIP) > 0 || len(nc.CurrGwNmIP6) > 0),
-		dnsConfig.Nameservers))
+		dnsConfig.Nameservers, appProxyDomains))
 
-	return configManager.Configure(ncutils.GetInterfaceName(), dnsConfig)
+	err = configManager.Configure(ncutils.GetInterfaceName(), dnsConfig)
+	if err == nil {
+		noteAppliedAppProxyMatchDomains(appProxyDomains)
+	}
+	return err
+}
+
+func appendUniqueDomain(domains []string, domain string) []string {
+	for _, existing := range domains {
+		if strings.EqualFold(existing, domain) {
+			return domains
+		}
+	}
+	return append(domains, domain)
 }
 
 // getDnsIps returns listener addresses to publish as OS nameservers.

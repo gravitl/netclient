@@ -47,6 +47,7 @@ func NeedsUserspaceWG() bool {
 
 // SetAssignments stores the latest server publication.
 func SetAssignments(in []models.AppProxyAssignment) {
+	slog.Debug("appproxy set assignments", "count", len(in))
 	mu.Lock()
 	assign = append([]models.AppProxyAssignment(nil), in...)
 	mu.Unlock()
@@ -70,6 +71,7 @@ func RefreshNeedClient() {
 	for _, a := range list {
 		node, ok := nodes[a.Network]
 		if !ok || !node.Connected {
+			slog.Debug("appproxy refresh need client skip", "network", a.Network, "present", ok, "connected", node.Connected)
 			continue
 		}
 		if assignmentConsumes(a, node) {
@@ -78,6 +80,7 @@ func RefreshNeedClient() {
 		}
 	}
 	needClient.Store(needed)
+	slog.Debug("appproxy refresh need client", "assignments", len(list), "needed", needed)
 }
 
 func startReplyWriter(dev tun.Device) {
@@ -158,6 +161,7 @@ func Resolve(hostname string, qtype proxy.RecordType) (proxy.ResolveResult, erro
 		matchedErr = err
 	}
 	if hits == 0 {
+		slog.Debug("appproxy resolve miss", "hostname", hostname, "runtimes", len(list))
 		return proxy.ResolveResult{Kind: proxy.ResolveMiss}, nil
 	}
 	if hits > 1 {
@@ -217,12 +221,15 @@ func Reconcile(ctx context.Context) error {
 	for _, a := range assign {
 		wanted[a.Network] = append(wanted[a.Network], a)
 	}
+	slog.Debug("appproxy reconcile runtimes", "assignments", len(assign), "networks", len(wanted), "nodes", len(nodes))
 	clientNeeded := false
 	for network, list := range wanted {
 		node, ok := nodes[network]
 		if !ok || !node.Connected {
+			slog.Debug("appproxy skip network", "network", network, "present", ok, "connected", node.Connected)
 			continue
 		}
+		slog.Debug("appproxy ensure runtime", "network", network, "node", node.ID.String(), "assignments", len(list))
 		if err := ensureRuntimeLocked(ctx, node, list); err != nil {
 			slog.Warn("app proxy reconcile failed", "network", network, "error", err)
 			continue
@@ -237,12 +244,14 @@ func Reconcile(ctx context.Context) error {
 				continue
 			}
 		}
+		slog.Debug("appproxy stopping runtime", "network", network)
 		stopRuntimeLocked(rt)
 		delete(runtimes, network)
 	}
 	if clientNeeded {
 		needClient.Store(true)
 	}
+	slog.Debug("appproxy reconcile done", "runtimes", len(runtimes), "clientNeeded", clientNeeded)
 	healthTargets := make([]*netRuntime, 0, len(runtimes))
 	for _, rt := range runtimes {
 		healthTargets = append(healthTargets, rt)
@@ -254,6 +263,7 @@ func Reconcile(ctx context.Context) error {
 
 func ensureRuntimeLocked(ctx context.Context, node config.Node, list []models.AppProxyAssignment) error {
 	isClient, isGW := rolesFor(node, list)
+	slog.Debug("appproxy roles", "network", node.Network, "client", isClient, "gateway", isGW, "overlay", node.Address.IP)
 	if !isClient && !isGW {
 		if cur := runtimes[node.Network]; cur != nil {
 			stopRuntimeLocked(cur)
@@ -270,6 +280,7 @@ func ensureRuntimeLocked(ctx context.Context, node config.Node, list []models.Ap
 	}
 	cur := runtimes[node.Network]
 	if cur != nil && cur.rt != nil && cur.nodeID == node.ID.String() && cur.client == isClient && cur.gateway == isGW {
+		slog.Debug("appproxy updating existing runtime", "network", node.Network)
 		return applySnapshotLocked(cur, node, list)
 	}
 	if cur != nil {
@@ -279,7 +290,7 @@ func ensureRuntimeLocked(ctx context.Context, node config.Node, list []models.Ap
 	if replySink == nil {
 		replySink = proxy.NewChanSink(256)
 	}
-	opts := proxy.Options{Roles: roles}
+	opts := proxy.Options{Roles: roles, Logger: slogAdapter{}}
 	if isClient {
 		opts.Client = proxy.ClientOptions{
 			Scope:        scopeFor(node),
@@ -289,6 +300,7 @@ func ensureRuntimeLocked(ctx context.Context, node config.Node, list []models.Ap
 			ReplySink:    replySink,
 			Store:        &proxy.FileStore{Path: filepath.Join(config.GetNetclientPath(), "appproxy-"+node.Network+".json")},
 		}
+		slog.Debug("appproxy client pool", "reserved", opts.Client.PoolReserved, "prefix", proxy.SuggestedIPv4Prefix)
 		if !opts.Client.PoolReserved {
 			return proxy.ErrPoolNotReserved
 		}
@@ -298,6 +310,7 @@ func ensureRuntimeLocked(ctx context.Context, node config.Node, list []models.Ap
 		if !ok {
 			return fmt.Errorf("gateway overlay address missing")
 		}
+		slog.Debug("appproxy gateway listen", "addr", addr.String())
 		opts.Gateway = proxy.GatewayOptions{
 			ListenAddrs:       []netip.AddrPort{addr},
 			Overlay:           overlayNet{local4: node.Address.IP, local6: node.Address6.IP},
@@ -309,11 +322,14 @@ func ensureRuntimeLocked(ctx context.Context, node config.Node, list []models.Ap
 	}
 	rt, err := proxy.New(opts)
 	if err != nil {
+		slog.Debug("appproxy runtime new failed", "error", err)
 		return err
 	}
 	if err := rt.Start(ctx); err != nil {
+		slog.Debug("appproxy runtime start failed", "error", err)
 		return err
 	}
+	slog.Debug("appproxy runtime started", "network", node.Network, "client", isClient, "gateway", isGW)
 	nr := &netRuntime{network: node.Network, nodeID: node.ID.String(), rt: rt, client: isClient, gateway: isGW}
 	runtimes[node.Network] = nr
 	return applySnapshotLocked(nr, node, list)
@@ -367,7 +383,9 @@ func applySnapshotLocked(nr *netRuntime, node config.Node, list []models.AppProx
 		snap.Policies = append(snap.Policies, pol)
 		snap.ACLs = append(snap.ACLs, acl)
 	}
+	slog.Debug("appproxy apply snapshot", "network", nr.network, "revision", snap.Revision, "policies", len(snap.Policies), "gateways", len(snap.Gateways), "acls", len(snap.ACLs))
 	if err := nr.rt.ApplySnapshot(snap); err != nil && err != proxy.ErrStaleSnapshot {
+		slog.Debug("appproxy apply snapshot failed", "error", err)
 		return err
 	}
 	nr.rev = snap.Revision
@@ -395,6 +413,7 @@ func applyGatewayHealth(ctx context.Context, list []*netRuntime) {
 				}
 				seen[gw.NodeID] = struct{}{}
 				ready := gw.NodeID == node.ID.String() || probeGateway(ctx, node, gw)
+				slog.Debug("appproxy gateway health", "id", gw.NodeID, "addr", gw.Address, "port", gw.Port, "ready", ready)
 				health = append(health, proxy.GatewayHealth{
 					ID:         gw.NodeID,
 					Healthy:    true,
@@ -416,10 +435,13 @@ func probeGateway(ctx context.Context, node config.Node, gw models.AppProxyGatew
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
 	defer cancel()
-	conn, err := overlayNet{local4: node.Address.IP, local6: node.Address6.IP}.DialContext(dialCtx, "tcp", net.JoinHostPort(ip, fmt.Sprintf("%d", gw.Port)))
+	target := net.JoinHostPort(ip, fmt.Sprintf("%d", gw.Port))
+	conn, err := overlayNet{local4: node.Address.IP, local6: node.Address6.IP}.DialContext(dialCtx, "tcp", target)
 	if err != nil {
+		slog.Debug("appproxy probe gateway failed", "target", target, "error", err)
 		return false
 	}
+	slog.Debug("appproxy probe gateway ok", "target", target)
 	_ = conn.Close()
 	return true
 }
@@ -511,6 +533,7 @@ func prefixFromIPNet(n net.IPNet) (netip.Prefix, error) {
 
 // StopAll stops every runtime and clears mappings for logout.
 func StopAll() {
+	slog.Debug("appproxy stop all")
 	mu.Lock()
 	defer mu.Unlock()
 	for network, rt := range runtimes {
@@ -526,6 +549,7 @@ func StopAll() {
 
 // ClearNetwork stops one network runtime.
 func ClearNetwork(network string) {
+	slog.Debug("appproxy clear network", "network", network)
 	mu.Lock()
 	if rt, ok := runtimes[network]; ok {
 		if node, exists := config.GetNodes()[network]; exists && rt.rt != nil {
@@ -570,4 +594,12 @@ func Advertise(h *schema.Host) {
 	}
 	h.AppProxyConsumer = true
 	h.AppProxyGateway = true
+	slog.Debug("appproxy advertise consumer/gateway capabilities")
 }
+
+type slogAdapter struct{}
+
+func (slogAdapter) Debug(msg string, kv ...any) { slog.Debug(msg, kv...) }
+func (slogAdapter) Info(msg string, kv ...any)  { slog.Info(msg, kv...) }
+func (slogAdapter) Warn(msg string, kv ...any)  { slog.Warn(msg, kv...) }
+func (slogAdapter) Error(msg string, kv ...any) { slog.Error(msg, kv...) }

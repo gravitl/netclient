@@ -8,6 +8,7 @@ import (
 
 	"github.com/gravitl/netmaker/models"
 	proxy "github.com/gravitl/proxy/appproxy"
+	"golang.org/x/exp/slog"
 )
 
 var (
@@ -18,6 +19,7 @@ var (
 
 // UpdatePeerIDs caches overlay identity for gateway SOCKS connections.
 func UpdatePeerIDs(m models.PeerMap, tenant string) {
+	slog.Debug("appproxy update peer IDs", "count", len(m), "tenant", tenant)
 	idMu.Lock()
 	defer idMu.Unlock()
 	tenantID = tenant
@@ -38,8 +40,10 @@ type overlayIdentity struct {
 func (o overlayIdentity) Identify(_ context.Context, conn net.Conn) (proxy.ConnIdentity, error) {
 	host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
 	if err != nil {
+		slog.Debug("appproxy identity remote address parse failed", "error", err)
 		return proxy.ConnIdentity{}, fmt.Errorf("%w: remote address", proxy.ErrIdentity)
 	}
+	slog.Debug("appproxy identity lookup", "remote", host, "network", o.network)
 	idMu.RLock()
 	defer idMu.RUnlock()
 	var match *models.IDandAddr
@@ -55,8 +59,10 @@ func (o overlayIdentity) Identify(_ context.Context, conn net.Conn) (proxy.ConnI
 		}
 	}
 	if count != 1 || match == nil || match.HostID == "" {
+		slog.Debug("appproxy identity deny", "remote", host, "matches", count)
 		return proxy.ConnIdentity{Ambiguous: count > 1}, fmt.Errorf("%w: overlay peer", proxy.ErrIdentity)
 	}
+	slog.Debug("appproxy identity ok", "remote", host, "host_id", match.HostID, "user", match.UserName)
 	path := proxy.PathDirectWG
 	if match.TcpProxyEndpoint != "" {
 		// Overlay source IP after WireGuard decrypt still identifies the peer.

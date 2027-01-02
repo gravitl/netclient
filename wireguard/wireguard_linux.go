@@ -45,6 +45,7 @@ func (nc *NCIface) Create() error {
 			}
 		}
 	}
+	slog.Debug("appproxy linux Create", "kernel", useKernelWireGuard(), "userspace_needed", relayTCPUserspaceNeeded(), "kernel_present", isKernelWireGuardPresent())
 	if useKernelWireGuard() {
 		newLink := nc.getKernelLink()
 		if newLink == nil {

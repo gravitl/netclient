@@ -63,6 +63,66 @@ func TestGatewayOnlyDoesNotConsume(t *testing.T) {
 	}
 }
 
+func TestMatchDomainsForConsumingAssignments(t *testing.T) {
+	StopAll()
+	t.Cleanup(func() {
+		StopAll()
+		config.DeleteNodes()
+	})
+	config.DeleteNodes()
+	node := config.Node{}
+	node.Network = "n"
+	node.Connected = true
+	node.ID = uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	config.UpdateNodeMap("n", node)
+
+	SetAssignments([]models.AppProxyAssignment{{
+		ID:       "a",
+		Network:  "n",
+		Consumer: true,
+		Domains:  []string{"stripe.com", "api.stripe.com", "*.github.com", "API.Example.COM."},
+	}})
+	got := MatchDomains()
+	want := []string{"api.example.com", "github.com", "stripe.com"}
+	if len(got) != len(want) {
+		t.Fatalf("MatchDomains() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("MatchDomains() = %v, want %v", got, want)
+		}
+	}
+
+	SetAssignments([]models.AppProxyAssignment{{
+		ID:      "gw",
+		Network: "n",
+		Domains: []string{"stripe.com"},
+		Gateways: []models.AppProxyGateway{{
+			NodeID: node.ID.String(),
+		}},
+	}})
+	if got := MatchDomains(); len(got) != 0 {
+		t.Fatalf("gateway-only MatchDomains() = %v, want empty", got)
+	}
+}
+
+func TestOSMatchDomain(t *testing.T) {
+	cases := map[string]string{
+		"api.stripe.com": "api.stripe.com",
+		"*.GitHub.com.":  "github.com",
+		"  stripe.com  ": "stripe.com",
+		"bad/domain":     "",
+		"127.0.0.1":      "",
+		"":               "",
+		".":              "",
+	}
+	for in, want := range cases {
+		if got := osMatchDomain(in); got != want {
+			t.Fatalf("osMatchDomain(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestPoolAvailableRejectsVirtualRangeOverlap(t *testing.T) {
 	node := config.Node{}
 	node.Network = "n"

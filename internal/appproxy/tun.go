@@ -4,6 +4,7 @@ import (
 	"os"
 
 	proxy "github.com/gravitl/proxy/appproxy"
+	"golang.org/x/exp/slog"
 	"golang.zx2c4.com/wireguard/tun"
 )
 
@@ -18,6 +19,7 @@ func WrapTUN(dev tun.Device) tun.Device {
 	if dev == nil {
 		return nil
 	}
+	slog.Debug("appproxy wrapping userspace TUN for synthetic intercept")
 	startReplyWriter(dev)
 	return &interceptTUN{Device: dev}
 }
@@ -34,10 +36,11 @@ func (d *interceptTUN) Read(buf []byte, offset int) (int, error) {
 			return n, nil
 		}
 		pkt := buf[offset : offset+n]
-		switch InjectPacket(pkt) {
+		switch decision := InjectPacket(pkt); decision {
 		case proxy.PacketPassThrough:
 			return n, nil
 		default:
+			slog.Debug("appproxy tun packet", "decision", decision, "len", n)
 			// Consumed or dropped synthetic packets stay off the WireGuard path.
 			continue
 		}

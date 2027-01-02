@@ -32,6 +32,7 @@ import (
 func (nc *NCIface) Create() error {
 	// TCP uplink needs userspace wireguard-go + relayTCPBind (Wintun). WireGuardNT
 	// cannot host a custom conn.Bind, so divert traffic over TCP when required.
+	slog.Debug("appproxy windows Create", "userspace_needed", relayTCPUserspaceNeeded())
 	if relayTCPUserspaceNeeded() {
 		slog.Info("TCP uplink enabled: using userspace WireGuard (Wintun) for conn.Bind integration")
 		// Measured before the adapter exists, as in the WireGuardNT path below, so

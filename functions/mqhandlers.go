@@ -1248,6 +1248,7 @@ func CheckEgressDomainUpdates() {
 func processEgressDomain(domainI models.EgressDomain, forceUpdate bool) {
 	slog.Info("processing egress domain", "domain", domainI.Domain)
 	if domainI.RoutingMode == "app_proxy" {
+		slog.Debug("appproxy skip public IP watch", "domain", domainI.Domain)
 		return
 	}
 

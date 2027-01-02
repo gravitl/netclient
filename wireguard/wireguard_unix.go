@@ -56,6 +56,7 @@ func (nc *NCIface) createUserSpaceWG() error {
 	if err != nil {
 		return err
 	}
+	slog.Debug("appproxy wrapping userspace TUN", "userspace_needed", relayTCPUserspaceNeeded())
 	tunIface = appproxy.WrapTUN(tunIface)
 	nc.Iface = tunIface
 	var bind conn.Bind

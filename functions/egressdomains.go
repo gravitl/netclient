@@ -24,6 +24,7 @@ func syncEgressDomains(domains []models.EgressDomain) {
 	ipRouting := make([]models.EgressDomain, 0, len(domains))
 	for _, d := range domains {
 		if d.RoutingMode == "app_proxy" {
+			slog.Debug("appproxy skip IP-routing watcher", "domain", d.Domain)
 			continue
 		}
 		ipRouting = append(ipRouting, d)
